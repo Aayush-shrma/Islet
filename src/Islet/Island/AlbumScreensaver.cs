@@ -13,6 +13,9 @@ namespace Islet
     /// <summary>What's playing, as the screensaver needs it.</summary>
     public sealed record NowPlaying(TrackInfo Track, BitmapSource? Art, IReadOnlyList<LyricsService.Line>? Lyrics);
 
+    /// <summary>What the full-screen player's controls do. Without them it's the screensaver.</summary>
+    public sealed record PlayerControls(Action PlayPause, Action Next, Action Previous, Action<TimeSpan> Seek);
+
     /// <summary>
     /// The island grown into the whole screen while you're away and music plays: the cover large
     /// over a blurred, slowly drifting copy of itself, the song, and its lyrics scrolling gently so
@@ -96,13 +99,33 @@ namespace Islet
 
         public event Action? Dismissed;
 
+        // ================= The full-screen player =================
+        //
+        // The same view, opened from the island's button to be used rather than looked at: it stays
+        // while the mouse moves, has the song's controls, a bar to seek with and lyric lines to click,
+        // and goes with its button or Esc. The controls and the pointer fade while the mouse is still.
+
+        readonly PlayerControls? player;
+        readonly List<UIElement> chrome = new();
+        readonly TextBlock playGlyph = new();
+        DateTime lastMove = DateTime.Now;
+        bool chromeShown = true;
+        bool scrubbing;
+        double scrubFraction;
+        static readonly TimeSpan ChromeLinger = TimeSpan.FromSeconds(3);
+
+        /// <summary>The full-screen player rather than the screensaver.</summary>
+        public bool IsPlayer => player != null;
+
         /// <param name="now">What's playing; null once it should go away (nothing playing, a call, a game).</param>
         /// <param name="from">Where the island is on screen: the screensaver grows out of it.</param>
         /// <param name="grace">How long input is ignored at first: opened by hand, a nudge of the mouse isn't "back".</param>
-        public AlbumScreensaver(Func<NowPlaying?> now, Rect from, TimeSpan grace = default)
+        /// <param name="controls">Makes it the full-screen player, with these doing the song's controls.</param>
+        public AlbumScreensaver(Func<NowPlaying?> now, Rect from, TimeSpan grace = default, PlayerControls? controls = null)
         {
             this.now = now;
             this.grace = grace;
+            player = controls;
 
             screenWidth = SystemParameters.PrimaryScreenWidth;
             screenHeight = SystemParameters.PrimaryScreenHeight;
@@ -115,10 +138,12 @@ namespace Islet
             // It fades in and out with Windows' own window alpha instead, which the GPU does.
             Background = Brushes.Black;
             ShowInTaskbar = false;
-            ShowActivated = false;
+
+            // The player takes the keyboard (Esc, Space) and shows the pointer; the screensaver does neither
+            ShowActivated = player != null;
             Topmost = true;
-            Title = "Islet screensaver";
-            Cursor = Cursors.None;
+            Title = player != null ? "Islet full screen" : "Islet screensaver";
+            Cursor = player != null ? Cursors.Arrow : Cursors.None;
             Left = 0;
             Top = 0;
             Width = screenWidth;
@@ -130,9 +155,29 @@ namespace Islet
             // A click lands here rather than in whatever is underneath
             stage.MouseDown += (s, e) =>
             {
-                if (DateTime.Now - openedAt >= grace)
+                if (player == null && DateTime.Now - openedAt >= grace)
                     Dismiss();
             };
+
+            if (player != null)
+            {
+                MouseMove += (s, e) => WakeChrome();
+
+                PreviewKeyDown += (s, e) =>
+                {
+                    if (e.Key == Key.Escape)
+                    {
+                        e.Handled = true;
+                        Dismiss();
+                    }
+                    else if (e.Key == Key.Space)
+                    {
+                        e.Handled = true;
+                        player.PlayPause();
+                        WakeChrome();
+                    }
+                };
+            }
 
             SourceInitialized += (s, e) =>
             {
@@ -147,6 +192,9 @@ namespace Islet
                 Step(0);
                 Hook();
                 tick.Start();
+
+                if (player != null)
+                    Activate();
             };
             slow.Tick += (s, e) => OnSlowStep();
             Closed += (s, e) =>
@@ -198,7 +246,7 @@ namespace Islet
 
             content.Width = screenWidth;
             content.Height = screenHeight;
-            content.IsHitTestVisible = false;
+            content.IsHitTestVisible = player != null;
             stage.Children.Add(content);
 
             // Sizes: the cover and what belongs to it on the left, the lyrics to the right, together centred
@@ -206,7 +254,8 @@ namespace Islet
             double gap = side * 0.3;
             portWidth = Math.Min(screenWidth * 0.4, 840 * u * 1.15);
             double left = (screenWidth - (side + gap + portWidth)) / 2;
-            double columnHeight = side + 202 * u;
+            // The player's controls take a row under the times
+            double columnHeight = side + 202 * u + (player != null ? 76 * u : 0);
             double columnTop = (screenHeight - columnHeight) / 2;
 
             // Cover
@@ -248,7 +297,7 @@ namespace Islet
 
             // Progress at the foot of the column
             barWidth = side;
-            double barTop = columnTop + columnHeight - 36 * u;
+            double barTop = columnTop + columnHeight - 36 * u - (player != null ? 76 * u : 0);
             barTrack.Width = barWidth;
             barTrack.Height = 5 * u;
             barTrack.CornerRadius = new CornerRadius(3 * u);
@@ -280,10 +329,10 @@ namespace Islet
             content.Children.Add(remaining);
             content.Children.Add(paused);
 
-            // The clock, small in the corner
+            // The clock, small in the corner (beside the player's way out)
             Dress(clock, 220 * u, 27 * u, FontWeights.Light, 0.8, maxLines: 1);
             clock.TextAlignment = TextAlignment.Right;
-            Canvas.SetLeft(clock, screenWidth - 56 * u - 220 * u);
+            Canvas.SetLeft(clock, screenWidth - 56 * u - 220 * u - (player != null ? 64 * u : 0));
             Canvas.SetTop(clock, 44 * u);
             content.Children.Add(clock);
 
@@ -317,6 +366,175 @@ namespace Islet
             content.Children.Add(bigClock);
             content.Children.Add(bigDate);
             bigClock.Visibility = bigDate.Visibility = Visibility.Collapsed;
+
+            if (player != null)
+                BuildPlayer(left, side, barTop);
+        }
+
+        // The song's controls under the times, the bar made something to seek with, and the way out
+        void BuildPlayer(double left, double side, double barTop)
+        {
+            double u = unit;
+
+            // Seeking: a taller, invisible strip over the thin bar, so it's easy to catch
+            var scrub = new Border
+            {
+                Width = barWidth,
+                Height = 26 * u,
+                Background = Brushes.Transparent,
+                Cursor = Cursors.Hand
+            };
+            Canvas.SetLeft(scrub, left);
+            Canvas.SetTop(scrub, barTop - 11 * u);
+            content.Children.Add(scrub);
+
+            double FractionAt(MouseEventArgs e) => Math.Clamp(e.GetPosition(scrub).X / barWidth, 0, 1);
+
+            scrub.MouseLeftButtonDown += (s, e) =>
+            {
+                scrubbing = true;
+                scrubFraction = FractionAt(e);
+                scrub.CaptureMouse();
+                ShowScrub();
+                e.Handled = true;
+            };
+            scrub.MouseMove += (s, e) =>
+            {
+                if (!scrubbing)
+                    return;
+
+                scrubFraction = FractionAt(e);
+                ShowScrub();
+            };
+            scrub.MouseLeftButtonUp += (s, e) =>
+            {
+                if (!scrubbing)
+                    return;
+
+                scrubbing = false;
+                scrub.ReleaseMouseCapture();
+
+                if (shownNow?.Track.Duration is { } duration && duration > TimeSpan.Zero)
+                    player!.Seek(duration * scrubFraction);
+
+                e.Handled = true;
+            };
+
+            // Previous, play or pause, next
+            double big = 64 * u, small = 48 * u, spacing = 22 * u;
+            var row = new StackPanel { Orientation = Orientation.Horizontal };
+            row.Children.Add(Control("\uE892", small, 20 * u, () => player!.Previous(), "Previous"));
+            row.Children.Add(Control("", big, 30 * u, () => player!.PlayPause(), "Play or pause (Space)", playGlyph, spacing));
+            row.Children.Add(Control("\uE893", small, 20 * u, () => player!.Next(), "Next"));
+            row.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            Canvas.SetLeft(row, left + (side - row.DesiredSize.Width) / 2);
+            Canvas.SetTop(row, barTop + 48 * u);
+            content.Children.Add(row);
+            chrome.Add(row);
+
+            // The way out, in the corner
+            var exit = Control("\uE73F", 44 * u, 17 * u, Dismiss, "Exit full screen (Esc)");
+            Canvas.SetLeft(exit, screenWidth - 56 * u - 44 * u);
+            Canvas.SetTop(exit, 34 * u);
+            content.Children.Add(exit);
+            chrome.Add(exit);
+        }
+
+        // A round icon button: lit a little under the pointer, pressed in on click
+        Border Control(string glyph, double size, double fontSize, Action click, string tip, TextBlock? text = null, double margin = 0)
+        {
+            text ??= new TextBlock();
+            text.Text = glyph.Length > 0 ? glyph : text.Text;
+            text.FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
+            text.FontSize = fontSize;
+            text.Foreground = Brushes.White;
+            text.HorizontalAlignment = HorizontalAlignment.Center;
+            text.VerticalAlignment = VerticalAlignment.Center;
+
+            var press = new ScaleTransform(1, 1);
+            var button = new Border
+            {
+                Width = size,
+                Height = size,
+                CornerRadius = new CornerRadius(size / 2),
+                Background = new SolidColorBrush(Color.FromArgb(0, 255, 255, 255)),
+                Margin = new Thickness(margin, 0, margin, 0),
+                Cursor = Cursors.Hand,
+                ToolTip = tip,
+                Child = text,
+                RenderTransformOrigin = new Point(0.5, 0.5),
+                RenderTransform = press
+            };
+
+            var fill = (SolidColorBrush)button.Background;
+
+            void Light(byte alpha) =>
+                fill.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(Color.FromArgb(alpha, 255, 255, 255), TimeSpan.FromMilliseconds(140)));
+
+            void Press(double scale)
+            {
+                var a = new DoubleAnimation(scale, TimeSpan.FromMilliseconds(110));
+                press.BeginAnimation(ScaleTransform.ScaleXProperty, a);
+                press.BeginAnimation(ScaleTransform.ScaleYProperty, a);
+            }
+
+            button.MouseEnter += (s, e) => Light(0x22);
+            button.MouseLeave += (s, e) => { Light(0); Press(1); };
+            button.MouseLeftButtonDown += (s, e) => { Press(0.9); e.Handled = true; };
+            button.MouseLeftButtonUp += (s, e) =>
+            {
+                Press(1);
+                e.Handled = true;
+                click();
+                WakeChrome();
+            };
+
+            return button;
+        }
+
+        // The bar and the time follow the pointer while seeking
+        void ShowScrub()
+        {
+            barFill.Width = barWidth * scrubFraction;
+
+            if (shownNow?.Track.Duration is { } duration && duration > TimeSpan.Zero)
+            {
+                var at = duration * scrubFraction;
+                elapsed.Text = Format(at);
+                remaining.Text = "-" + Format(duration - at);
+            }
+        }
+
+        // The controls and the pointer back, for a while
+        void WakeChrome()
+        {
+            lastMove = DateTime.Now;
+
+            if (chromeShown)
+                return;
+
+            chromeShown = true;
+            Cursor = Cursors.Arrow;
+
+            foreach (var part in chrome)
+                part.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(200)));
+        }
+
+        // Faded once the mouse has been still a while, so the music has the screen
+        void RestChrome()
+        {
+            if (!chromeShown || scrubbing || DateTime.Now - lastMove < ChromeLinger)
+                return;
+
+            // Not while the pointer rests on one of them
+            if (chrome.Any(part => part.IsMouseOver))
+                return;
+
+            chromeShown = false;
+            Cursor = Cursors.None;
+
+            foreach (var part in chrome)
+                part.BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(600)));
         }
 
         static void Dress(TextBlock text, double width, double size, FontWeight weight, double opacity, int maxLines)
@@ -483,7 +701,8 @@ namespace Islet
             var position = track.PositionAt(DateTimeOffset.Now);
             var duration = track.Duration;
 
-            if (duration > TimeSpan.Zero)
+            // Seeking, the bar follows the pointer instead
+            if (duration > TimeSpan.Zero && !scrubbing)
             {
                 double fill = barWidth * Math.Clamp(position / duration, 0, 1);
 
@@ -577,6 +796,13 @@ namespace Islet
 
         void Tick()
         {
+            if (player != null)
+            {
+                RestChrome();
+                Refresh();
+                return;
+            }
+
             // Any key or mouse movement since it opened, anywhere
             if (LastInput() != openedInput)
             {
@@ -614,7 +840,15 @@ namespace Islet
 
             var position = track.PositionAt(DateTimeOffset.Now);
 
-            if (track.Duration > TimeSpan.Zero)
+            if (player != null)
+            {
+                string glyph = track.Playing ? "\uE769" : "\uE768";
+
+                if (playGlyph.Text != glyph)
+                    playGlyph.Text = glyph;
+            }
+
+            if (track.Duration > TimeSpan.Zero && !scrubbing)
             {
                 string passed = Format(position);
 
@@ -625,7 +859,8 @@ namespace Islet
                 }
             }
 
-            string pausedText = track.Playing ? "" : "PAUSED";
+            // The player's own button says so
+            string pausedText = track.Playing || player != null ? "" : "PAUSED";
 
             if (paused.Text != pausedText)
                 paused.Text = pausedText;
@@ -745,6 +980,18 @@ namespace Islet
                     // Each line drawn once and kept as a picture: scrolling, dimming and growing only move it
                     CacheMode = new BitmapCache { RenderAtScale = 1, SnapsToDevicePixels = false }
                 };
+
+                // In the player, a line takes the song to it
+                if (player != null)
+                {
+                    var at = lyrics[i].Time;
+                    block.Cursor = Cursors.Hand;
+                    block.MouseLeftButtonUp += (s, e) =>
+                    {
+                        e.Handled = true;
+                        player.Seek(at);
+                    };
+                }
 
                 block.Measure(new Size(portWidth, double.PositiveInfinity));
                 tops[i] = y;

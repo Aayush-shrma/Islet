@@ -152,5 +152,33 @@ namespace Islet.Tests
             // Paused after it was shown: still shown, paused
             Assert.False(BrowserPreviews.Holds(MediaSource.Browser, "", true, null, false));
         }
+
+        // ================= By site =================
+
+        [Fact]
+        public void YouTube_Music_shows_everything_it_plays_on_its_own_switch()
+        {
+            // Even with other browser music turned off, and even a song's video version
+            Assert.True(BrowserPreviews.SiteAllows("YouTube Music", music: false, youTubeMusic: true, youTube: false, otherSites: false, webVideos: false));
+            Assert.False(BrowserPreviews.SiteAllows("YouTube Music", music: true, youTubeMusic: false, youTube: true, otherSites: true, webVideos: true));
+        }
+
+        [Fact]
+        public void YouTube_shows_only_songs_never_other_videos()
+        {
+            Assert.True(BrowserPreviews.SiteAllows("YouTube", music: true, youTubeMusic: false, youTube: true, otherSites: false, webVideos: false));
+
+            // Not even with videos on other sites asked for
+            Assert.False(BrowserPreviews.SiteAllows("YouTube", music: false, youTubeMusic: true, youTube: true, otherSites: true, webVideos: true));
+        }
+
+        [Fact]
+        public void Other_sites_go_by_the_browser_switch_and_videos_only_when_asked_for()
+        {
+            Assert.True(BrowserPreviews.SiteAllows("SoundCloud", music: true, youTubeMusic: false, youTube: false, otherSites: true, webVideos: false));
+            Assert.False(BrowserPreviews.SiteAllows("SoundCloud", music: true, youTubeMusic: true, youTube: true, otherSites: false, webVideos: false));
+            Assert.False(BrowserPreviews.SiteAllows(null, music: false, youTubeMusic: true, youTube: true, otherSites: true, webVideos: false));
+            Assert.True(BrowserPreviews.SiteAllows(null, music: false, youTubeMusic: false, youTube: false, otherSites: true, webVideos: true));
+        }
     }
 }

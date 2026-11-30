@@ -452,6 +452,7 @@ namespace Islet
             InTaskbarMode && taskbarBand is { } band &&
             islandHeight <= band.Bottom - band.Top - 6 &&
             width.Target <= FreeWidthAt(dockX.Target, taskbarSpans, ScreenWidth) + 0.5 &&
+            !shellOverTaskbar &&
             !(TaskbarHidden && ShowsAboveHiddenTaskbar);
 
         // Where the window's top goes in the taskbar mode: its bottom on the taskbar's bottom
@@ -642,6 +643,61 @@ namespace Islet
             }
 
             return Math.Max(0, to - from);
+        }
+
+        // ================= Start, Search and the shell's panels =================
+
+        // With Start, Search, the notification centre or quick settings open, Windows lifts the taskbar
+        // into a layer of its own above every app, always-on-top ones included, so the island can't be
+        // seen in it. It floats just above the taskbar instead, and sinks back in once they close.
+        static readonly HashSet<string> ShellHosts = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "StartMenuExperienceHost", "SearchHost", "SearchApp", "ShellExperienceHost", "ShellHost"
+        };
+
+        bool shellOverTaskbar;
+        readonly Dictionary<uint, string> processNames = new();
+
+        void OnForegroundForShell()
+        {
+            bool shell = false;
+
+            if (Settings.IslandEdge == IslandEdge.Taskbar)
+            {
+                GetWindowThreadProcessId(GetForegroundWindow(), out uint pid);
+                shell = pid != 0 && ShellHosts.Contains(ProcessNameOf(pid));
+            }
+
+            if (shell == shellOverTaskbar)
+                return;
+
+            shellOverTaskbar = shell;
+            UpdateSurface();
+            SyncMount();
+            EnsureRendering();
+        }
+
+        string ProcessNameOf(uint pid)
+        {
+            if (processNames.TryGetValue(pid, out var name))
+                return name;
+
+            try
+            {
+                using var process = System.Diagnostics.Process.GetProcessById((int)pid);
+                name = process.ProcessName;
+            }
+            catch
+            {
+                name = "";
+            }
+
+            // Kept small: only the shell's few processes and whatever was in front matter
+            if (processNames.Count > 64)
+                processNames.Clear();
+
+            processNames[pid] = name;
+            return name;
         }
 
         // ================= Room in the taskbar =================

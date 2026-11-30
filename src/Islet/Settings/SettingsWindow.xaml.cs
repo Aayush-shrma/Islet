@@ -223,11 +223,17 @@ namespace Islet
                 v => { Settings.SourceSpotify = v; Settings.Save(); });
             SwitchRow(sources, "Apple Music app", null, Settings.SourceAppleMusic,
                 v => { Settings.SourceAppleMusic = v; Settings.Save(); });
-            SwitchRow(sources, "Music in your browser",
-                "Spotify Web, YouTube Music, SoundCloud, Apple Music on the web and more, in Chrome, Edge, Firefox, Opera or Brave.",
+            SwitchRow(sources, "YouTube Music",
+                "In any browser. Everything it plays shows, video versions of songs included.",
+                Settings.SourceYouTubeMusic, v => { Settings.SourceYouTubeMusic = v; Settings.Save(); });
+            SwitchRow(sources, "Music on YouTube",
+                "Songs only: music videos, lyric videos and audio uploads, once Deezer or iTunes knows the song. YouTube's other videos never show.",
+                Settings.SourceYouTube, v => { Settings.SourceYouTube = v; Settings.Save(); });
+            SwitchRow(sources, "Other music in your browser",
+                "Spotify Web, SoundCloud, Apple Music on the web and more, in Chrome, Edge, Firefox, Opera or Brave.",
                 Settings.SourceBrowsers, v => { Settings.SourceBrowsers = v; Settings.Save(); });
-            SwitchRow(sources, "Videos on websites",
-                "YouTube, Instagram, X and other videos. Off keeps the island to music; on, a video shows once it has played for a few seconds, so previews and feed clips stay off.",
+            SwitchRow(sources, "Videos on other websites",
+                "Instagram, X and other sites' videos (YouTube shows only music). A video shows once it has played for a few seconds, so previews and feed clips stay off.",
                 Settings.ShowWebVideos, v => { Settings.ShowWebVideos = v; Settings.Save(); });
             SwitchRow(sources, "Any other app that reports media to Windows",
                 "When several are playing, the island stays on the one it's showing; when that pauses, it switches to whichever is still playing.",

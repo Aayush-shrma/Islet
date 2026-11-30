@@ -189,7 +189,7 @@ namespace Islet
             {
                 MediaSource.Spotify => settings.SourceSpotify,
                 MediaSource.AppleMusic => settings.SourceAppleMusic,
-                MediaSource.Browser => settings.SourceBrowsers,
+                MediaSource.Browser => settings.SourceBrowsers || settings.SourceYouTubeMusic || settings.SourceYouTube,
                 _ => settings.SourceOtherApps
             };
         }
@@ -309,10 +309,16 @@ namespace Islet
                 // Until its title is known, it waits
                 TimeSpan? playedFor = now - info.PlayingSince;
 
-                // Videos aren't shown at all unless asked for
-                bool allowed = info.Music || AppSettings.Current.ShowWebVideos;
+                // By site: YouTube Music always music, YouTube only its songs, other sites by the
+                // browser switch (and their videos only when asked for)
+                var settings = AppSettings.Current;
+                bool allowed = BrowserPreviews.SiteAllows(info.Site, info.Music,
+                    settings.SourceYouTubeMusic, settings.SourceYouTube, settings.SourceBrowsers, settings.ShowWebVideos);
 
-                if (info.Title != null && allowed && !BrowserPreviews.Holds(source, info.Album, info.Accepted, playedFor, info.OnScreen, info.Song != null))
+                // Nothing on YouTube Music is a preview or a feed clip: no need to wait and see
+                bool trusted = info.Accepted || info.Site == BrowserPreviews.YouTubeMusic;
+
+                if (info.Title != null && allowed && !BrowserPreviews.Holds(source, info.Album, trusted, playedFor, info.OnScreen, info.Song != null))
                 {
                     info.Accepted = true;
                     continue;
@@ -393,7 +399,8 @@ namespace Islet
 
             if (title != info.Title || album != info.Album || (!music && !coverSeen))
             {
-                music = !string.IsNullOrWhiteSpace(album);
+                // YouTube Music plays only music, even a song's video version (a wide thumbnail, no album)
+                music = !string.IsNullOrWhiteSpace(album) || site == BrowserPreviews.YouTubeMusic;
                 coverSeen = false;
                 song = null;
                 mix = false;
@@ -438,7 +445,7 @@ namespace Islet
                 info.CoverSeen = coverSeen;
                 info.Song = song;
                 info.Mix = mix;
-                info.Site = song != null || mix ? site ?? "YouTube" : site;
+                info.Site = song != null || mix ? site ?? BrowserPreviews.YouTube : site;
 
                 if (newTitle && !onScreen && string.IsNullOrWhiteSpace(album))
                 {

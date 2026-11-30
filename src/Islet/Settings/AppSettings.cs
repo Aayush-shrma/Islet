@@ -142,6 +142,12 @@ namespace Islet
         public bool SourceAppleMusic { get; set; } = true;
         public bool SourceBrowsers { get; set; } = true;
 
+        /// <summary>YouTube Music in the browser: everything it plays is music. On its own switch, apart from other sites.</summary>
+        public bool SourceYouTubeMusic { get; set; } = true;
+
+        /// <summary>Songs on YouTube (music videos, lyric videos, audio uploads); its other videos never show.</summary>
+        public bool SourceYouTube { get; set; } = true;
+
         /// <summary>Videos in the browser (YouTube, Instagram, X…), not just music from the web.</summary>
         public bool ShowWebVideos { get; set; }
 
@@ -229,10 +235,10 @@ namespace Islet
         {
             try
             {
-                if (File.Exists(FilePath))
-                {
-                    var loaded = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath), options) ?? new AppSettings();
+                var loaded = SafeFile.Read(FilePath, text => JsonSerializer.Deserialize<AppSettings>(text, options), "settings");
 
+                if (loaded != null)
+                {
                     // Once 0 minutes meant off; now that's its own switch
                     if (loaded.ScreensaverMinutes <= 0)
                     {
@@ -254,8 +260,7 @@ namespace Islet
         {
             try
             {
-                Directory.CreateDirectory(Folder);
-                File.WriteAllText(FilePath, JsonSerializer.Serialize(this, options));
+                SafeFile.WriteAllText(FilePath, JsonSerializer.Serialize(this, options));
             }
             catch
             {

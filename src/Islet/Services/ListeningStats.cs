@@ -2,6 +2,7 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
@@ -87,14 +88,15 @@ namespace Islet
     /// Keeps count of how long songs actually play each day, by song, artist, album, hour and
     /// player, with plays, skips, repeats and listening sessions, and a small copy of each album's
     /// cover, for the daily summary and the Listening page. Only playing time counts, and only
-    /// songs: not videos or other media. Five weeks are kept in full; beyond that only the names
-    /// of what's been heard, and when first, so something new can be told apart. All of it in its
-    /// own small file and a folder of covers, and nowhere else: none of it leaves the PC.
+    /// songs: not videos or other media. Everything is kept, for all time: each month's days in a
+    /// file of their own (listening\2026-11.json), so only the month going on is ever rewritten, and
+    /// what's known of every song (album, cover, first heard) in listening.json, with a folder of
+    /// covers. Saved safely (see SafeFile), and nowhere else: none of it leaves the PC.
     /// </summary>
     public sealed class ListeningStats
     {
-        /// <summary>Five weeks: enough for the last month, and this week against last.</summary>
-        public const int DaysKept = 35;
+        /// <summary>The folder of month files, beside listening.json.</summary>
+        public const string MonthFolderName = "listening";
 
         /// <summary>How long a song plays before it counts as a play.</summary>
         public static readonly TimeSpan PlayAfter = TimeSpan.FromSeconds(30);
@@ -106,7 +108,6 @@ namespace Islet
         static readonly TimeSpan SkipAtLeast = TimeSpan.FromSeconds(3);
 
         // Only this many songs' first-heard dates are kept, the most recent
-        const int FirstHeardKept = 5000;
 
         const string Separator = " — ";
         const int CoverSize = 192;
@@ -143,7 +144,14 @@ namespace Islet
 
         sealed class Store
         {
+            /// <summary>Every day counted, from the month files; not written into listening.json itself.</summary>
+            [JsonIgnore]
             public Dictionary<string, Day> Days { get; set; } = new();
+
+            /// <summary>Days as listening.json used to hold them, before the month files: moved out on reading.</summary>
+            [JsonPropertyName("Days")]
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+            public Dictionary<string, Day>? OldDays { get; set; }
             public Dictionary<string, Song> Songs { get; set; } = new();
 
             // Day first heard, by song and by artist, kept longer than the days themselves
@@ -158,7 +166,13 @@ namespace Islet
         }
 
         readonly string path;
+        readonly string monthFolder;
         readonly string coverFolder;
+
+        // Months with a day changed since the last save: only their files are written
+        readonly HashSet<string> dirtyMonths = new(StringComparer.Ordinal);
+
+
         readonly Func<DateTime> clock;
         Store store = new();
         DateTime lastSaved = DateTime.MinValue;
@@ -182,6 +196,7 @@ namespace Islet
         public ListeningStats(string folder, Func<DateTime>? clock = null)
         {
             path = Path.Combine(folder, "listening.json");
+            monthFolder = Path.Combine(folder, MonthFolderName);
             coverFolder = Path.Combine(folder, "covers");
             this.clock = clock ?? (() => DateTime.Now);
             Load();
@@ -192,7 +207,9 @@ namespace Islet
         static DateTime? FromKey(string? key) =>
             DateTime.TryParseExact(key, "yyyy-MM-dd", null, System.Globalization.DateTimeStyles.None, out var day) ? day : null;
 
-        string Oldest => Key(clock().AddDays(1 - DaysKept));
+        static string MonthOf(string dayKey) => dayKey[..7];
+
+        string MonthPath(string month) => Path.Combine(monthFolder, month + ".json");
 
         /// <summary>
         /// Whether a track is a song, and so counts in these stats. The Spotify and Apple Music apps
@@ -284,6 +301,8 @@ namespace Islet
             if (!store.Days.TryGetValue(key, out var day))
                 store.Days[key] = day = new Day();
 
+            // Whatever is done with it, its month is written on the next save
+            dirtyMonths.Add(MonthOf(key));
             return day;
         }
 
@@ -433,21 +452,22 @@ namespace Islet
         /// before videos were left out, whose "artist" neither music catalog has heard of. Only for
         /// something with no album, which songs from music players always have.
         /// </summary>
-        public bool ForgetNotMusic(string title, string? artist)
+        /// <summary>
+        /// Takes a song out of every day, when you ask to: nothing is ever removed by itself. Its
+        /// time comes off its days, its artist's and its hours. False when it wasn't there.
+        /// </summary>
+        public bool Forget(string title, string? artist)
         {
             string song = SongKey(title, artist);
-
-            if (AlbumOf(song).Length > 0)
-                return false;
-
             bool forgot = false;
 
-            foreach (var day in store.Days.Values)
+            foreach (var (key, day) in store.Days)
             {
                 if (!day.Songs.Remove(song, out double seconds))
                     continue;
 
                 forgot = true;
+                dirtyMonths.Add(MonthOf(key));
 
                 // Its hours aren't kept apart from the rest; they're taken off in proportion
                 if (day.Hours != null && day.Seconds > 0)
@@ -476,7 +496,46 @@ namespace Islet
             store.Songs.Remove(song);
             store.FirstHeard.Remove(song);
             dirty |= forgot;
+
+            if (forgot)
+                Save();
+
             return forgot;
+        }
+
+        /// <summary>
+        /// Clears the whole listening history, when you ask to. What's there is first copied into a
+        /// dated folder beside it (listening\cleared-…), so a mistake can be undone by hand.
+        /// </summary>
+        public void ClearAll()
+        {
+            try
+            {
+                string kept = Path.Combine(monthFolder, $"cleared-{clock():yyyyMMdd-HHmmss}");
+                Directory.CreateDirectory(kept);
+
+                if (File.Exists(path))
+                    File.Copy(path, Path.Combine(kept, "listening.json"), overwrite: true);
+
+                foreach (var file in Directory.GetFiles(monthFolder, "????-??.json"))
+                {
+                    File.Copy(file, Path.Combine(kept, Path.GetFileName(file)), overwrite: true);
+                    File.Delete(file);
+                    File.Delete(file + ".bak");
+                }
+
+                Log.Info("Listening history cleared, a copy kept in " + Path.GetFileName(kept));
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Keeping a copy of the listening history before clearing it failed; nothing was cleared", ex);
+                return;
+            }
+
+            store = new Store();
+            dirtyMonths.Clear();
+            dirty = true;
+            Save();
         }
 
         static string Hash(string text) =>
@@ -686,6 +745,52 @@ namespace Islet
                 .Select(d => (d, store.Days.TryGetValue(Key(d), out var day) ? TimeSpan.FromSeconds(day.Seconds) : TimeSpan.Zero))
                 .ToList();
 
+        /// <summary>The first day anything was counted, or null with nothing yet.</summary>
+        public DateTime? FirstDay =>
+            FromKey(store.CountingSince) ??
+            (store.Days.Count > 0 ? FromKey(store.Days.Keys.Min(StringComparer.Ordinal)) : null);
+
+        /// <summary>
+        /// The time listened in each stretch from <paramref name="first"/> to <paramref name="last"/>,
+        /// stretches starting where <paramref name="startOf"/> puts each day (its week, month or year).
+        /// Stretches with nothing are included, so a chart has no gaps.
+        /// </summary>
+        public IReadOnlyList<(DateTime Start, TimeSpan Total)> Totals(DateTime first, DateTime last, Func<DateTime, DateTime> startOf)
+        {
+            var totals = new SortedDictionary<DateTime, double>();
+
+            for (var d = startOf(first.Date); d <= last.Date; d = NextStart(d, startOf))
+                totals[d] = 0;
+
+            foreach (var (key, day) in store.Days)
+            {
+                if (FromKey(key) is not DateTime date || date < first.Date || date > last.Date)
+                    continue;
+
+                var start = startOf(date);
+                totals[start] = totals.GetValueOrDefault(start) + day.Seconds;
+            }
+
+            return totals.Select(t => (t.Key, TimeSpan.FromSeconds(t.Value))).ToList();
+        }
+
+        // The start of the stretch after the one starting at start
+        static DateTime NextStart(DateTime start, Func<DateTime, DateTime> startOf)
+        {
+            var next = start.AddDays(1);
+
+            while (startOf(next) == start)
+                next = next.AddDays(1);
+
+            return startOf(next);
+        }
+
+        public static DateTime WeekOf(DateTime day) => day.Date.AddDays(-(((int)day.DayOfWeek + 6) % 7));
+
+        public static DateTime MonthOf(DateTime day) => new(day.Year, day.Month, 1);
+
+        public static DateTime YearOf(DateTime day) => new(day.Year, 1, 1);
+
         /// <summary>Whether there's anything counted from <paramref name="day"/> or before, to compare against.</summary>
         public bool CountedBy(DateTime day) => store.CountingSince != null && string.CompareOrdinal(store.CountingSince, Key(day)) <= 0;
 
@@ -740,27 +845,31 @@ namespace Islet
             if (!dirty)
                 return;
 
-            // Days older than five weeks go, and their songs' covers with them
-            string oldest = Oldest;
+            // Nothing is dropped, ever: only you take things out (Forget, ClearAll)
 
-            foreach (var key in store.Days.Keys.Where(k => string.CompareOrdinal(k, oldest) < 0).ToList())
-                store.Days.Remove(key);
-
-            var stillPlayed = store.Days.Values.SelectMany(d => d.Songs.Keys).ToHashSet();
-
-            foreach (var song in store.Songs.Keys.Where(s => !stillPlayed.Contains(s)).ToList())
-                store.Songs.Remove(song);
-
-            // First-heard dates are kept for longer, but not without end
-            if (store.FirstHeard.Count > FirstHeardKept)
-                foreach (var song in store.FirstHeard.OrderBy(f => f.Value, StringComparer.Ordinal)
-                             .Take(store.FirstHeard.Count - FirstHeardKept).Select(f => f.Key).ToList())
-                    store.FirstHeard.Remove(song);
+            // Changed on disk since it was read or written (restored from a backup, say): that is read
+            // in, not saved over
+            if (ChangedOnDisk())
+            {
+                Log.Info("listening.json was changed outside Islet; reading it in rather than saving over it");
+                Load();
+            }
 
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                File.WriteAllText(path, JsonSerializer.Serialize(store));
+                // The months first, so listening.json never speaks of days that aren't written yet
+                foreach (var month in dirtyMonths.ToList())
+                {
+                    var days = store.Days
+                        .Where(d => d.Key.StartsWith(month, StringComparison.Ordinal))
+                        .ToDictionary(d => d.Key, d => d.Value);
+
+                    SafeFile.WriteAllText(MonthPath(month), JsonSerializer.Serialize(days));
+                    dirtyMonths.Remove(month);
+                }
+
+                SafeFile.WriteAllText(path, JsonSerializer.Serialize(store));
+                NoteOnDisk();
                 dirty = false;
                 lastSaved = DateTime.UtcNow;
             }
@@ -769,41 +878,116 @@ namespace Islet
                 Log.Error("Saving listening stats failed", ex);
             }
 
-            ForgetCovers();
         }
 
-        // Covers no song in the last five weeks uses any more
-        void ForgetCovers()
+        // listening.json as last read or written, to notice it being changed by something else
+        DateTime onDiskTime;
+        long onDiskLength = -1;
+
+        void NoteOnDisk()
         {
             try
             {
-                if (!Directory.Exists(coverFolder))
-                    return;
-
-                var used = store.Songs.Values.Select(s => s.Cover).Where(c => c != null).ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-                foreach (var file in Directory.GetFiles(coverFolder, "*.jpg"))
-                    if (!used.Contains(Path.GetFileName(file)))
-                        File.Delete(file);
+                var info = new FileInfo(path);
+                (onDiskTime, onDiskLength) = info.Exists ? (info.LastWriteTimeUtc, info.Length) : (default, -1);
             }
-            catch (Exception ex)
+            catch
             {
-                Log.Error("Tidying the listening stats' covers failed", ex);
+            }
+        }
+
+        bool ChangedOnDisk()
+        {
+            try
+            {
+                var info = new FileInfo(path);
+                return info.Exists && (info.LastWriteTimeUtc != onDiskTime || info.Length != onDiskLength);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        // Two counts of the same day (a restored copy and what was counted since): added together
+        static void Merge(Day into, Day from)
+        {
+            static void Add<T>(Dictionary<string, T> a, Dictionary<string, T> b, Func<T, T, T> plus)
+            {
+                foreach (var (key, value) in b)
+                    a[key] = a.TryGetValue(key, out var had) ? plus(had, value) : value;
+            }
+
+            into.Seconds += from.Seconds;
+            Add(into.Artists, from.Artists, (x, y) => x + y);
+            Add(into.Songs, from.Songs, (x, y) => x + y);
+            Add(into.Albums, from.Albums, (x, y) => x + y);
+            Add(into.Sources, from.Sources, (x, y) => x + y);
+            Add(into.Plays, from.Plays, (x, y) => x + y);
+            Add(into.Skips, from.Skips, (x, y) => x + y);
+            Add(into.Streaks, from.Streaks, Math.Max);
+
+            if (from.LongestSession > into.LongestSession)
+            {
+                into.LongestSession = from.LongestSession;
+                into.LongestSessionStart = from.LongestSessionStart;
+            }
+
+            if (from.Hours != null)
+            {
+                into.Hours ??= new double[from.Hours.Length];
+
+                for (int h = 0; h < Math.Min(into.Hours.Length, from.Hours.Length); h++)
+                    into.Hours[h] += from.Hours[h];
             }
         }
 
         void Load()
         {
-            try
+            store = SafeFile.Read(path, text => JsonSerializer.Deserialize<Store>(text), "listening stats") ?? new Store();
+            NoteOnDisk();
+
+            // Every month's days
+            if (Directory.Exists(monthFolder))
             {
-                if (File.Exists(path))
-                    store = JsonSerializer.Deserialize<Store>(File.ReadAllText(path)) ?? new Store();
+                foreach (var file in Directory.GetFiles(monthFolder, "????-??.json").Order(StringComparer.Ordinal))
+                {
+                    var days = SafeFile.Read(file, text => JsonSerializer.Deserialize<Dictionary<string, Day>>(text),
+                        "listening stats for " + Path.GetFileNameWithoutExtension(file));
+
+                    if (days == null)
+                        continue;
+
+                    foreach (var (key, day) in days)
+                        store.Days[key] = day;
+                }
             }
-            catch (Exception ex)
+
+            // From before the month files: the days move out of listening.json into them
+            if (store.OldDays is { Count: > 0 } old)
             {
-                Log.Error("Reading listening stats failed; starting afresh", ex);
-                store = new Store();
+                // A day already in the months (counted after this copy was made) gets both counts
+                foreach (var (key, day) in old)
+                {
+                    if (store.Days.TryGetValue(key, out var counted))
+                        Merge(counted, day);
+                    else
+                        store.Days[key] = day;
+
+                    dirtyMonths.Add(MonthOf(key));
+                }
+
+                // Counting began when the older copy says it did
+                string? first = old.Keys.Min(StringComparer.Ordinal);
+
+                if (first != null && (store.CountingSince == null || string.CompareOrdinal(first, store.CountingSince) < 0))
+                    store.CountingSince = first;
+
+                Log.Info($"Moved {old.Count} days of listening stats into monthly files");
+                dirty = true;
             }
+
+            store.OldDays = null;
 
             // Stats from before first-heard dates were kept: what's there was heard on those days
             if (store.CountingSince == null && store.Days.Count > 0)
@@ -819,10 +1003,6 @@ namespace Islet
 
                 store.CountingSince = store.Days.Keys.Min(StringComparer.Ordinal);
             }
-
-            // Anything older than five weeks, left from before, goes on the next save
-            string oldest = Oldest;
-            dirty = store.Days.Keys.Any(k => string.CompareOrdinal(k, oldest) < 0);
         }
     }
 }

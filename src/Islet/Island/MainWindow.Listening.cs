@@ -143,11 +143,25 @@ namespace Islet
             return !DisplayRequest.IsHeld();
         }
 
-        /// <summary>Starts the screensaver, whether or not you've been away.</summary>
-        void ShowScreensaver(bool byHand = false)
+        // The song full screen, with its controls: the screensaver's view, to be used
+        void FullScreen_Click(object sender, RoutedEventArgs e) => ShowScreensaver(byHand: true, player: true);
+
+        /// <summary>Starts the screensaver, whether or not you've been away; or, as the player, the song full screen.</summary>
+        void ShowScreensaver(bool byHand = false, bool player = false)
         {
             if (screensaver != null || track == null)
                 return;
+
+            // Opened from the card: the card closes behind it
+            if (player)
+            {
+                hovering = false;
+
+                if (openedFromTaskbar)
+                    CloseFromTaskbar(stillOpen: false);
+
+                UpdateSurface();
+            }
 
             try
             {
@@ -155,12 +169,21 @@ namespace Islet
                 double w = Math.Max(1, width.Value), h = Math.Max(1, height.Value);
                 var island = new Rect(Left + islandLeft, Top + IslandTopInWindow(h), w, h);
 
+                // The player stays for as long as there's a song: it was asked for, so a call or a
+                // game doesn't end it the way it ends the screensaver
                 screensaver = new AlbumScreensaver(
-                    () => track == null || privacy.Current.Any || fullscreen.ProcessName != null
+                    () => track == null || (!player && (privacy.Current.Any || fullscreen.ProcessName != null))
                         ? null
                         : new NowPlaying(track, EffectiveArt(track, trackKey) ?? track.Artwork, lyrics),
                     island,
-                    byHand ? TimeSpan.FromSeconds(3) : TimeSpan.Zero);
+                    byHand ? TimeSpan.FromSeconds(3) : TimeSpan.Zero,
+                    player
+                        ? new PlayerControls(
+                            () => PlayPause_Click(this, new RoutedEventArgs()),
+                            () => Next_Click(this, new RoutedEventArgs()),
+                            () => Previous_Click(this, new RoutedEventArgs()),
+                            at => _ = SeekToAsync(at))
+                        : null);
 
                 // The island stays out of sight until it has gone, then shows what came in meanwhile
                 screensaver.Closed += (s, e) =>
@@ -174,7 +197,7 @@ namespace Islet
 
                 screensaver.Show();
                 SyncHiddenForApp();
-                Log.Info(byHand ? "Screensaver opened from the menu" : "Screensaver started");
+                Log.Info(player ? "Full-screen player opened" : byHand ? "Screensaver opened from the menu" : "Screensaver started");
             }
             catch (Exception ex)
             {

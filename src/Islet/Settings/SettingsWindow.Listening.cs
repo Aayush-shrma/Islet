@@ -14,11 +14,16 @@ namespace Islet
 {
     public partial class SettingsWindow
     {
-        const int SongsShown = 5;
-        const int ArtistsShown = 3;
-        const int AlbumsShown = 3;
+        // Each top list shows five, and opens to ten
+        const int TopShown = 5;
+        const int TopMore = 10;
 
-        enum StatsView { Day, Week, Month }
+        // Which lists are opened to ten; kept while Settings is open
+        bool songsOpen, artistsOpen, albumsOpen;
+
+        enum StatsView { Day, Week, Month, HalfYear, Year, AllTime }
+
+        static readonly string[] StatsViewNames = { "Day", "Week", "Month", "6 months", "Year", "All time" };
 
         PageInfo listeningPage = null!;
         StackPanel statsBody = null!;
@@ -38,16 +43,38 @@ namespace Islet
         // Covers already read from disk, by file
         readonly Dictionary<string, BitmapImage?> covers = new(StringComparer.OrdinalIgnoreCase);
 
-        int ViewDays => view switch { StatsView.Week => 7, StatsView.Month => 30, _ => 1 };
+        int ViewDays => view switch
+        {
+            StatsView.Week => 7,
+            StatsView.Month => 30,
+            StatsView.HalfYear => 182,
+            StatsView.Year => 365,
+            StatsView.AllTime => Math.Max(1, (int)(DateTime.Today - (island.Listening.FirstDay ?? DateTime.Today)).TotalDays + 1),
+            _ => 1
+        };
 
         DateTime First => view == StatsView.Day ? selectedDay : DateTime.Today.AddDays(1 - ViewDays);
         DateTime Last => view == StatsView.Day ? selectedDay : DateTime.Today;
+
+        // The days of the period there was counting on: a year that began counting last week is a week
+        int CountedDays
+        {
+            get
+            {
+                var counting = island.Listening.FirstDay ?? First;
+                var from = counting > First ? counting : First;
+                return Math.Max(1, (int)(Last.Date - from.Date).TotalDays + 1);
+            }
+        }
+
+        // The longer views chart weeks, months or years rather than days
+        bool LongView => view is StatsView.HalfYear or StatsView.Year or StatsView.AllTime;
 
         // ================= Listening =================
 
         void BuildListeningPage()
         {
-            Page("Listening", "", "Your songs over the last five weeks: what you played, who you played, and when. Videos don't count, and it's all kept on this PC.");
+            Page("Listening", "", "Your songs, kept for all time: what you played, who you played, and when. Videos don't count, and it's all kept on this PC.");
             listeningPage = page;
 
             statsBody = new StackPanel();
@@ -68,6 +95,18 @@ namespace Islet
             SwitchRow(summary, "Daily music summary",
                 "How long you listened today, and to whom, on the idle island at 9 PM; on Sundays, the whole week.",
                 Settings.DailyMusicSummary, v => { Settings.DailyMusicSummary = v; Settings.Save(); });
+
+            // Kept for all time; only you clear it
+            Row(summary, "Listening history", "Kept for all time, on this PC. Clearing it keeps a copy beside it, in case.",
+                PillButton("Clear", () =>
+                {
+                    if (MessageBox.Show(this, "Clear your whole listening history? A copy is kept in Islet's folder, so it can be put back.",
+                            "Islet", MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK)
+                        return;
+
+                    island.Listening.ClearAll();
+                    DrawStats(force: true);
+                }));
 
             // Kept current while it's open: songs keep counting as they play
             var refresh = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
@@ -111,15 +150,16 @@ namespace Islet
             var today = DateTime.Today;
             int chartDays = view == StatsView.Month ? 30 : 7;
             var daily = stats.Daily(today, chartDays);
+            var stretches = LongView ? Stretches(stats, today) : null;
             var period = stats.Period(First, Last);
             var previous = Previous(stats);
-            var songs = period.Songs.Take(SongsShown).ToList();
-            var artists = period.Artists.Take(ArtistsShown).ToList();
-            var albums = period.Albums.Take(AlbumsShown).ToList();
+            var songs = period.Songs.Take(songsOpen ? TopMore : TopShown).ToList();
+            var artists = period.Artists.Take(artistsOpen ? TopMore : TopShown).ToList();
+            var albums = period.Albums.Take(albumsOpen ? TopMore : TopShown).ToList();
 
             // Minutes are what's on screen, so that's what decides whether to redraw
-            string drawn = $"{view}|{selectedDay:yyyyMMdd}|{today:yyyyMMdd}|{palette.Name}|" +
-                string.Join(",", daily.Select(d => (int)d.Total.TotalMinutes)) + "|" +
+            string drawn = $"{view}|{selectedDay:yyyyMMdd}|{today:yyyyMMdd}|{palette.Name}|{songsOpen}{artistsOpen}{albumsOpen}|" +
+                string.Join(",", (stretches ?? daily.Select(d => (d.Day, d.Total)).ToList()).Select(d => (int)d.Item2.TotalMinutes)) + "|" +
                 string.Join("|", songs.Concat(artists).Concat(albums).Select(r => $"{r.Name}/{r.Artist}/{(int)r.Time.TotalMinutes}/{r.Plays}/{r.Cover}"));
 
             _ = FillCoversAsync();
@@ -137,7 +177,7 @@ namespace Islet
             var overview = Group(null, statsBody);
             ((FrameworkElement)statsBody.Children[^1]).Margin = new Thickness(0, songs.Count > 0 ? 12 : 0, 0, 0);
             AddToCard(overview, Padded(Tiles(period, previous)));
-            AddToCard(overview, Padded(DayChart(daily, today)));
+            AddToCard(overview, Padded(stretches != null ? StretchChart(stretches, today) : DayChart(daily, today)));
             AddToCard(overview, Padded(HourChart(period)));
 
             if (period.Sources.Count > 0)
@@ -152,6 +192,9 @@ namespace Islet
                 {
                     StatsView.Week => "No songs played this week yet.",
                     StatsView.Month => "No songs played this month yet.",
+                    StatsView.HalfYear => "No songs played in the last 6 months yet.",
+                    StatsView.Year => "No songs played in the last year yet.",
+                    StatsView.AllTime => "No songs played yet.",
                     _ => selectedDay == today ? "No songs yet today. They show up here once they've played for a minute." : "No songs played on this day."
                 })));
                 ((FrameworkElement)statsBody.Children[^1]).Margin = new Thickness(0, 12, 0, 0);
@@ -162,7 +205,7 @@ namespace Islet
 
             // Where each song stood last time, for the arrows beside them
             var before = previous?.Songs.Select((s, i) => (s, i)).ToDictionary(x => (x.s.Name, x.s.Artist), x => x.i + 1);
-            var songCard = Group("Top songs", statsBody);
+            var songCard = TopGroup("Top songs", period.Songs.Count, songsOpen, () => songsOpen = !songsOpen);
 
             for (int i = 0; i < songs.Count; i++)
             {
@@ -170,22 +213,47 @@ namespace Islet
                 AddToCard(songCard, Clickable(Compact(SongRow(i + 1, was, songs[i], songs[0].Time)), songs[i]));
             }
 
-            // Artists and albums side by side, as faces and covers
-            var shelves = new Grid { Margin = new Thickness(0, 22, 0, 0) };
-            shelves.ColumnDefinitions.Add(new ColumnDefinition());
-            shelves.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
-            shelves.ColumnDefinitions.Add(new ColumnDefinition());
+            // Artists and albums, each a full row of faces or covers: five, then five more
+            Shelf(TopGroup("Top artists", period.Artists.Count, artistsOpen, () => artistsOpen = !artistsOpen),
+                artists, round: true, "No artist names on what played.");
+            Shelf(TopGroup("Top albums", period.Albums.Count, albumsOpen, () => albumsOpen = !albumsOpen),
+                albums, round: false, "No album names on what played.");
+        }
 
-            var artistColumn = new StackPanel();
-            Shelf(Group("Top artists", artistColumn), artists, round: true, "No artist names on what played.");
-            shelves.Children.Add(artistColumn);
+        // A section's title, with "Show 10" (or "Show less") on the right when there are more than five
+        StackPanel TopGroup(string title, int available, bool open, Action toggle)
+        {
+            var header = new Grid { Margin = new Thickness(4, 22, 0, 8) };
+            header.ColumnDefinitions.Add(new ColumnDefinition());
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            var albumColumn = new StackPanel();
-            Shelf(Group("Top albums", albumColumn), albums, round: false, "No album names on what played.");
-            Grid.SetColumn(albumColumn, 2);
-            shelves.Children.Add(albumColumn);
+            header.Children.Add(new TextBlock { Text = title, FontSize = 13, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
 
-            statsBody.Children.Add(shelves);
+            if (available > TopShown)
+            {
+                var more = new TextBlock
+                {
+                    Text = open ? "Show less" : $"Show {Math.Min(available, TopMore)}",
+                    FontSize = 12,
+                    Cursor = Cursors.Hand,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 4, 0)
+                };
+                more.SetResourceReference(TextBlock.ForegroundProperty, "AccentText");
+                more.MouseEnter += (s, e) => more.TextDecorations = TextDecorations.Underline;
+                more.MouseLeave += (s, e) => more.TextDecorations = null;
+                more.MouseLeftButtonUp += (s, e) =>
+                {
+                    toggle();
+                    DrawStats(force: true);
+                };
+
+                Grid.SetColumn(more, 1);
+                header.Children.Add(more);
+            }
+
+            statsBody.Children.Add(header);
+            return Group(null, statsBody);
         }
 
         bool fillingCovers;
@@ -208,7 +276,7 @@ namespace Islet
                     var missing = stats.MissingCovers(First, Last).Take(8).ToList();
 
                     if (missing.Count == 0)
-                        missing = stats.MissingCovers(DateTime.Today.AddDays(1 - ListeningStats.DaysKept), DateTime.Today).Take(8).ToList();
+                        missing = stats.MissingCovers(stats.FirstDay ?? DateTime.Today, DateTime.Today).Take(8).ToList();
 
                     if (missing.Count == 0)
                         return;
@@ -222,14 +290,6 @@ namespace Islet
                         // No answer (offline, say): left to try another time
                         if (!result.Answered || !IsLoaded)
                             return;
-
-                        // Unknown to both catalogs, artist and all, with no album: a video from
-                        // before they were left out, so it goes
-                        if (!result.Known && album == null && stats.ForgetNotMusic(title, artist))
-                        {
-                            found++;
-                            continue;
-                        }
 
                         stats.SetCover(title, artist, result.Cover);
 
@@ -256,7 +316,7 @@ namespace Islet
         // The same length of time just before, to compare with; none for a month, or before counting began
         ListeningPeriod? Previous(ListeningStats stats)
         {
-            if (view == StatsView.Month)
+            if (view != StatsView.Day && view != StatsView.Week)
                 return null;
 
             var first = First.AddDays(-ViewDays);
@@ -271,7 +331,8 @@ namespace Islet
             var header = new Grid { Margin = new Thickness(4, 0, 0, 12) };
             header.ColumnDefinitions.Add(new ColumnDefinition());
             header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            header.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            header.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
             var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             var line = new StackPanel { Orientation = Orientation.Horizontal };
@@ -299,10 +360,31 @@ namespace Islet
                 header.Children.Add(share);
             }
 
-            var mode = Segmented(new[] { "Day", "Week", "Month" }, (int)view,
+            var mode = Segmented(StatsViewNames, (int)view,
                 i => Pick((StatsView)i, i == 0 ? DateTime.Today : selectedDay));
-            mode.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetColumn(mode, 2);
+
+            // The six filters share the full width evenly, on a row of their own under the title
+            if (mode.Child is StackPanel options)
+            {
+                var even = new UniformGrid { Rows = 1 };
+
+                foreach (var option in options.Children.Cast<UIElement>().ToList())
+                {
+                    options.Children.Remove(option);
+
+                    if (option is FrameworkElement element)
+                        element.HorizontalAlignment = HorizontalAlignment.Stretch;
+
+                    even.Children.Add(option);
+                }
+
+                mode.Child = even;
+            }
+
+            mode.HorizontalAlignment = HorizontalAlignment.Stretch;
+            mode.Margin = new Thickness(-4, 12, 0, 0);
+            Grid.SetRow(mode, 1);
+            Grid.SetColumnSpan(mode, 2);
             header.Children.Add(mode);
 
             return header;
@@ -312,6 +394,9 @@ namespace Islet
         {
             StatsView.Week => "Last 7 days",
             StatsView.Month => "Last 30 days",
+            StatsView.HalfYear => "Last 6 months",
+            StatsView.Year => "Last 12 months",
+            StatsView.AllTime => "All time",
             _ => selectedDay == today ? "Today"
                 : selectedDay == today.AddDays(-1) ? "Yesterday"
                 : selectedDay.ToString("dddd")
@@ -351,6 +436,9 @@ namespace Islet
                 {
                     StatsView.Week => "TOP SONG THIS WEEK",
                     StatsView.Month => "TOP SONG THIS MONTH",
+                    StatsView.HalfYear => "TOP SONG · LAST 6 MONTHS",
+                    StatsView.Year => "TOP SONG · LAST 12 MONTHS",
+                    StatsView.AllTime => "TOP SONG OF ALL TIME",
                     _ => $"TOP SONG · {PeriodName(DateTime.Today).ToUpperInvariant()}"
                 },
                 FontSize = 11,
@@ -445,7 +533,7 @@ namespace Islet
             tiles.Add((Tight(period.Total), "Listened", change, up));
 
             if (view != StatsView.Day)
-                tiles.Add((Tight(period.Total / ViewDays), "A day, on average", null, false));
+                tiles.Add((Tight(period.Total / CountedDays), "A day, on average", null, false));
 
             tiles.Add((period.Plays.ToString(), period.Plays == 1 ? "Play" : "Plays", null, false));
 
@@ -562,6 +650,93 @@ namespace Islet
                 column.MouseEnter += (s, e) => bar.Opacity = 0.8;
                 column.MouseLeave += (s, e) => bar.Opacity = 1;
                 column.MouseLeftButtonUp += (s, e) => Pick(StatsView.Day, day);
+
+                Grid.SetColumn(column, i);
+                chart.Children.Add(column);
+            }
+
+            panel.Children.Add(chart);
+            return panel;
+        }
+
+        // Weeks for 6 months, months for a year, and for all time months or (past two years) years
+        // No empty weeks or months from before counting began
+        IReadOnlyList<(DateTime Start, TimeSpan Total)> Stretches(ListeningStats stats, DateTime today)
+        {
+            var counting = stats.FirstDay ?? today;
+            DateTime From(DateTime start) => counting > start ? counting : start;
+
+            return view switch
+            {
+                StatsView.HalfYear => stats.Totals(From(First), today, ListeningStats.WeekOf),
+                StatsView.Year => stats.Totals(From(ListeningStats.MonthOf(today).AddMonths(-11)), today, ListeningStats.MonthOf),
+                _ => (today - First).TotalDays > 730
+                    ? stats.Totals(First, today, ListeningStats.YearOf)
+                    : stats.Totals(ListeningStats.MonthOf(First), today, ListeningStats.MonthOf)
+            };
+        }
+
+        // A bar for each week, month or year of the longer views
+        StackPanel StretchChart(IReadOnlyList<(DateTime Start, TimeSpan Total)> stretches, DateTime today)
+        {
+            const double Tallest = 64;
+            double most = Math.Max(stretches.Count == 0 ? 0 : stretches.Max(s => s.Total.TotalSeconds), 1);
+            bool weeks = view == StatsView.HalfYear;
+            bool years = !weeks && stretches.Count > 1 && stretches[1].Start.Year != stretches[0].Start.Year && stretches[1].Start.Month == 1 && stretches[0].Start.Month == 1;
+
+            var panel = new StackPanel();
+            panel.Children.Add(Caption(weeks ? "By week" : years ? "By year" : "By month", ""));
+
+            var chart = new Grid { Margin = new Thickness(0, 10, 0, 0) };
+
+            for (int i = 0; i < stretches.Count; i++)
+            {
+                var (start, total) = stretches[i];
+                double share = total.TotalSeconds / most;
+
+                chart.ColumnDefinitions.Add(new ColumnDefinition());
+
+                var column = new Grid { Background = Brushes.Transparent };
+                column.RowDefinitions.Add(new RowDefinition { Height = new GridLength(Tallest + 16) });
+                column.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                column.ToolTip = (weeks ? $"Week of {DateText.Short(start)}" : years ? start.Year.ToString() : start.ToString("MMMM yyyy")) +
+                                 $": {ListeningStats.Duration(total)}";
+
+                var bar = new Border
+                {
+                    Height = Math.Max(3, share * Tallest),
+                    Margin = weeks ? new Thickness(1.5, 0, 1.5, 0) : new Thickness(5, 0, 5, 0),
+                    MaxWidth = 34,
+                    CornerRadius = new CornerRadius(weeks ? 3 : 5),
+                    VerticalAlignment = VerticalAlignment.Bottom,
+                    RenderTransformOrigin = new Point(0.5, 1),
+                    RenderTransform = new ScaleTransform(1, 1)
+                };
+                bar.SetResourceReference(Border.BackgroundProperty, total.TotalMinutes < 1 ? "Control" : "Accent");
+                column.Children.Add(bar);
+
+                if (growBars)
+                    Rise((ScaleTransform)bar.RenderTransform, i * (weeks ? 10 : 30));
+
+                // Weeks labelled by their month, once each; months by name; years by number
+                string name = weeks
+                    ? (i == 0 || start.Month != stretches[i - 1].Start.Month ? start.ToString("MMM") : "")
+                    : years ? start.Year.ToString()
+                    : start.Month == 1 || i == 0 ? start.ToString("MMM yyyy") : start.ToString("MMM");
+
+                var label = Faded(new TextBlock
+                {
+                    Text = name,
+                    FontSize = 11,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Margin = new Thickness(0, 6, 0, 0)
+                });
+
+                Grid.SetRow(label, 1);
+                column.Children.Add(label);
+
+                column.MouseEnter += (s, e) => bar.Opacity = 0.8;
+                column.MouseLeave += (s, e) => bar.Opacity = 1;
 
                 Grid.SetColumn(column, i);
                 chart.Children.Add(column);
@@ -881,7 +1056,7 @@ namespace Islet
                 return;
             }
 
-            var row = new UniformGrid { Rows = 1, Columns = 3 };
+            var row = new UniformGrid { Columns = TopShown };
 
             foreach (var item in items)
             {
@@ -921,8 +1096,8 @@ namespace Islet
                 row.Children.Add(Clickable(hover, item));
             }
 
-            // Fewer than three still sit on the left, at the same size
-            for (int i = items.Count; i < 3; i++)
+            // A short last row still sits on the left, at the same size
+            for (int i = items.Count; i % TopShown != 0; i++)
                 row.Children.Add(new Border());
 
             card.Children.Add(new Border { Padding = new Thickness(8, 8, 8, 8), Child = row });
@@ -1094,9 +1269,33 @@ namespace Islet
             }
 
             var open = PillButton("Open in Spotify", () => OpenInSpotify(item));
-            open.Margin = new Thickness(0, 20, 0, 0);
-            open.HorizontalAlignment = HorizontalAlignment.Left;
-            panel.Children.Add(open);
+
+            // Only you take things out of your stats: a video counted as a song, say
+            if (item.Kind == RankedKind.Song)
+            {
+                var remove = PillButton("Remove from my stats", () =>
+                {
+                    if (MessageBox.Show(this, $"Take \"{item.Name}\" out of your listening stats, from every day it was counted?",
+                            "Islet", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
+                        return;
+
+                    detail.IsOpen = false;
+                    stats.Forget(item.Name, item.Artist);
+                    DrawStats(force: true);
+                });
+                remove.Margin = new Thickness(10, 0, 0, 0);
+
+                var buttons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 20, 0, 0) };
+                buttons.Children.Add(open);
+                buttons.Children.Add(remove);
+                panel.Children.Add(buttons);
+            }
+            else
+            {
+                open.Margin = new Thickness(0, 20, 0, 0);
+                open.HorizontalAlignment = HorizontalAlignment.Left;
+                panel.Children.Add(open);
+            }
 
             var card = new Border
             {
@@ -1165,6 +1364,9 @@ namespace Islet
                 {
                     StatsView.Week => "My week in music",
                     StatsView.Month => "My month in music",
+                    StatsView.HalfYear => "My 6 months in music",
+                    StatsView.Year => "My year in music",
+                    StatsView.AllTime => "My music, all time",
                     _ => selectedDay == DateTime.Today ? "My day in music" : $"My {selectedDay:dddd} in music"
                 }, view == StatsView.Day ? DateText.Long(selectedDay) : $"{DateText.Range(First, Last)}, {Last:yyyy}", Cover);
 

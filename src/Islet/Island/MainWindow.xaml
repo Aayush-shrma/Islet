@@ -1468,6 +1468,7 @@
                                 <ColumnDefinition Width="56"/>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
 
                             <Border Width="56"
@@ -1524,8 +1525,21 @@
                                            ToolTip="Open artist in Spotify"/>
                             </StackPanel>
 
+                            <!-- The song full screen, with its controls -->
+                            <Button Grid.Column="2"
+                                    Content="&#xE740;"
+                                    Click="FullScreen_Click"
+                                    Style="{StaticResource IconButton}"
+                                    Foreground="#80FFFFFF"
+                                    Width="28"
+                                    Height="28"
+                                    FontSize="13"
+                                    Margin="0,0,8,0"
+                                    VerticalAlignment="Center"
+                                    ToolTip="Full screen"/>
+
                             <StackPanel x:Name="ExpandedBars"
-                                        Grid.Column="2"
+                                        Grid.Column="3"
                                         Orientation="Horizontal"
                                         VerticalAlignment="Center"
                                         Height="26"/>

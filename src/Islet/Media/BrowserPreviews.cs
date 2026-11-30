@@ -164,6 +164,23 @@ namespace Islet
             return played < Settle || (!titleOnScreen && played < NotOnScreen);
         }
 
+        public const string YouTubeMusic = "YouTube Music";
+        public const string YouTube = "YouTube";
+
+        /// <summary>
+        /// Whether a browser player may show, by the site it's on. YouTube Music and YouTube have
+        /// switches of their own: YouTube Music is all music, and YouTube shows only its songs, never
+        /// its other videos. Every other site (or one not known yet) goes by the browser switch, and
+        /// shows videos only when those are asked for.
+        /// </summary>
+        public static bool SiteAllows(string? site, bool music, bool youTubeMusic, bool youTube, bool otherSites, bool webVideos) =>
+            site switch
+            {
+                YouTubeMusic => youTubeMusic,
+                YouTube => youTube && music,
+                _ => otherSites && (music || webVideos)
+            };
+
         /// <summary>When a held player that keeps playing would next be looked at again, from when it started.</summary>
         public static TimeSpan NextLook(TimeSpan playingFor, bool titleOnScreen) =>
             playingFor < Settle ? Settle - playingFor
@@ -183,10 +200,10 @@ namespace Islet
             bool Has(string text) => windowTitle.Contains(text, StringComparison.OrdinalIgnoreCase);
 
             if (Has("YouTube Music"))
-                return "YouTube Music";
+                return YouTubeMusic;
 
             if (Has("- YouTube") || Has("– YouTube"))
-                return "YouTube";
+                return YouTube;
 
             if (Has("Apple Music"))
                 return "Apple Music Web";

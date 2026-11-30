@@ -183,6 +183,7 @@ namespace Islet
             fullscreen = new FullscreenWatcher(() => new WindowInteropHelper(this).Handle);
             fullscreen.Changed += OnFullscreenChanged;
             fullscreen.ForegroundChanged += KeepOnTop;
+            fullscreen.ForegroundChanged += OnForegroundForShell;
             fullscreen.ForegroundChanged += () =>
             {
                 if (InTaskbarMode && !TaskbarHidden)
@@ -554,7 +555,7 @@ namespace Islet
                 StatusShowing = volumeVisible,
                 NotificationShowing = currentNotify != null,
                 PeekShowing = peekVisible,
-                Docked = DockedNow && dockFit != DockFit.None,
+                Docked = DockedNow && dockFit != DockFit.None && !shellOverTaskbar,
                 DockedHidden = TaskbarHidden,
                 IdleMode = Settings.IdleMode,
                 MusicLook = Settings.MusicLook
@@ -1662,13 +1663,18 @@ namespace Islet
         async Task SayWhatsNewAsync()
         {
             var current = UpdateService.CurrentVersion;
-            string? last = Settings.LastSeenVersion;
+            Version? before = Version.TryParse(Settings.LastSeenVersion, out var seen) ? seen : null;
+
+            // Seen already, or an older copy (a test build) running after a newer one: nothing to say,
+            // and what's been seen never goes back, so the newer one doesn't announce itself again
+            if (before != null && before >= current)
+                return;
 
             Settings.LastSeenVersion = current.ToString();
             Settings.Save();
 
-            // A first install has nothing to compare with; a dev build may be behind what was seen
-            if (last == null || !Version.TryParse(last, out var before) || before >= current)
+            // A first install has nothing to compare with
+            if (before == null)
                 return;
 
             var notes = await UpdateService.NotesForAsync(before, current);
