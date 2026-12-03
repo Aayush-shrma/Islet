@@ -53,7 +53,11 @@ namespace Islet
         readonly DispatcherTimer volumeTimer = new() { Interval = TimeSpan.FromMilliseconds(1400) };
         readonly DispatcherTimer peekTimer = new() { Interval = TimeSpan.FromMilliseconds(2600) };
         readonly DispatcherTimer notifyTimer = new() { Interval = TimeSpan.FromMilliseconds(4500) };
-        readonly DispatcherTimer updateTimer = new() { Interval = TimeSpan.FromHours(12) };
+        readonly DispatcherTimer updateTimer = new() { Interval = TimeSpan.FromHours(6) };
+
+        // An update found and set to install by itself: waits here for a quiet moment
+        readonly DispatcherTimer autoInstallTimer = new() { Interval = TimeSpan.FromMinutes(1) };
+        string? autoInstallTried;
 
         // Shape springs (SwiftUI-style response / damping)
         readonly Spring width = new(236);
@@ -196,6 +200,7 @@ namespace Islet
             SetUpQuiet();
             SetUpScreenshots();
             SetUpClipboard();
+            SetUpBattery();
             SetUpLocks();
             SetUpListening();
 
@@ -222,6 +227,9 @@ namespace Islet
             {
                 if (Settings.ShowSystemStatus)
                     ShowDevice(name, change);
+
+                if (change == DeviceChange.Connected)
+                    _ = ShowBatteryAfterConnectAsync(name);
             });
 
             hoverTimer.Tick += (s, e) =>
@@ -291,6 +299,7 @@ namespace Islet
             notifications.Received += EnqueueChat;
             SetUpQuietDot();
             updateTimer.Tick += async (s, e) => await CheckForUpdatesAsync(announce: true);
+            autoInstallTimer.Tick += (s, e) => TryAutoInstall();
 
             // A few seconds in, once the island has settled
             _ = Dispatcher.InvokeAsync(async () =>
@@ -337,6 +346,7 @@ namespace Islet
                 systemStatus.Dispose();
                 notifications.Stop();
                 updateTimer.Stop();
+                autoInstallTimer.Stop();
                 trimTimer.Stop();
                 countdownTicker.Stop();
                 alertFlasher.Stop();
@@ -462,6 +472,7 @@ namespace Islet
             SyncDoNotDisturb();
             SyncScreenshots();
             SyncClipboard();
+            SyncBattery();
             ApplyDock();
 
             if (Settings.NotifyDiscord || Settings.NotifyWhatsApp || Settings.NotifyMessenger || Settings.NotifyOtherApps)
@@ -1143,12 +1154,20 @@ namespace Islet
             string glyph = change == DeviceChange.AudioOutput ? "\uE7F6" : "\uE702";
             var color = change == DeviceChange.Disconnected ? DisconnectedBrush : ConnectedBrush;
 
+            // Its charge too, when it's a device Windows knows the battery of
+            var battery = change == DeviceChange.Disconnected ? null : BatteryOf(name);
+
+            if (battery != null)
+                glyph = BatteryRules.Glyph(battery.Kind);
+
             SetStatusContent(glyph, color, device: true);
 
             hoverTimer.Stop();
             volumeLevel.Target = 1;
             CompactDeviceName.Text = name;
-            CompactDeviceState.Text = SystemStatus.DeviceText(change);
+            CompactDeviceState.Text = battery != null
+                ? $"{SystemStatus.DeviceText(change)} · {battery.Percent}%"
+                : SystemStatus.DeviceText(change);
             StatusSmallName.Text = name;
 
             RevealStatus(TimeSpan.FromMilliseconds(2600));
@@ -1225,7 +1244,7 @@ namespace Islet
             secondColor = second;
             ApplyOrbColor(vivid);
 
-            if (Settings.Theme == IslandTheme.AlbumTint)
+            if (Settings.Theme is IslandTheme.AlbumTint or IslandTheme.Glass)
                 ApplyTheme();
 
             barBrush.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation
@@ -1629,11 +1648,16 @@ namespace Islet
 
         void ApplyTheme()
         {
+            // In the taskbar it wears the taskbar's flyout look instead
+            if (flyoutLook == true)
+                return;
+
             Brush background = Settings.Theme switch
             {
                 IslandTheme.Graphite => new SolidColorBrush(Color.FromRgb(28, 28, 30)),
                 IslandTheme.Translucent => new SolidColorBrush(Color.FromArgb(208, 20, 20, 22)),
                 IslandTheme.AlbumTint => AlbumTintBrush(accentColor, secondColor),
+                IslandTheme.Glass => GlassTheme.Background(accentColor),
                 _ => Brushes.Black
             };
 
@@ -1641,6 +1665,11 @@ namespace Islet
                 background.Freeze();
 
             IslandShape.Background = background;
+
+            // Glass has a thin lit rim along its top, like light catching the edge of a pane
+            bool glass = Settings.Theme == IslandTheme.Glass;
+            IslandShape.BorderBrush = glass ? GlassTheme.Rim : null;
+            IslandShape.BorderThickness = new Thickness(glass ? 1 : 0);
         }
 
         // Runs from the cover's main colour, beside the art, to its second colour by the bars;
@@ -1693,6 +1722,14 @@ namespace Islet
         {
             availableUpdate = await UpdateService.CheckAsync();
 
+            // Installed by itself, once it's quiet, rather than waiting to be clicked
+            if (availableUpdate != null && WillAutoInstall && autoInstallTried != availableUpdate.Tag)
+            {
+                autoInstallTimer.Start();
+                TryAutoInstall();
+                return;
+            }
+
             if (availableUpdate == null || !announce || announcedUpdate == availableUpdate.Tag)
                 return;
 
@@ -1706,6 +1743,45 @@ namespace Islet
                 Color.FromRgb(10, 132, 255),
                 0xE896,
                 () => _ = InstallUpdateAsync()));
+        }
+
+        // Only the copy the installer set up can replace itself; a development build never does
+        static bool WillAutoInstall => Settings.AutoUpdate && Settings.AutoInstallUpdates && UpdateService.CanSelfUpdate;
+
+        // Not while you're using the island, a notification is up, a timer is ringing or an app is
+        // full-screen: the island disappears for a few seconds while it restarts
+        bool QuietForUpdate =>
+            !hovering && !shelfOpen && !dragging && currentNotify == null && notifyQueue.Count == 0 &&
+            !TimerRinging && !IslandHiddenForApp();
+
+        void TryAutoInstall()
+        {
+            if (availableUpdate is not UpdateService.Release release || !WillAutoInstall || autoInstallTried == release.Tag)
+            {
+                autoInstallTimer.Stop();
+                return;
+            }
+
+            if (!QuietForUpdate)
+                return;
+
+            autoInstallTimer.Stop();
+
+            // Tried once per version: if it fails, the usual "Update failed" says so and it's left to a click
+            autoInstallTried = release.Tag;
+
+            Enqueue(new NotifyItem(
+                "Islet",
+                $"Updating to {release.Version}",
+                "Back in a few seconds.",
+                null,
+                Color.FromRgb(10, 132, 255),
+                0xE895,
+                () => { }));
+
+            // Long enough to read the notice, then the update downloads and Islet restarts
+            _ = Task.Delay(TimeSpan.FromSeconds(5)).ContinueWith(_ =>
+                Dispatcher.BeginInvoke(new Action(async () => await InstallUpdateAsync())));
         }
 
         public async Task<UpdateService.Release?> CheckForUpdatesNowAsync()

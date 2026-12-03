@@ -72,7 +72,10 @@ namespace Islet
         Midnight,
         Graphite,
         AlbumTint,
-        Translucent
+        Translucent,
+
+        /// <summary>Frosted glass: see-through, with a faint tint from the cover and a lit top edge.</summary>
+        Glass
     }
 
     public enum IslandSize
@@ -104,6 +107,9 @@ namespace Islet
 
         // General
         public bool AutoUpdate { get; set; } = true;
+
+        /// <summary>An update that's found installs itself at a quiet moment and Islet restarts, with no click.</summary>
+        public bool AutoInstallUpdates { get; set; } = true;
         public string SettingsPalette { get; set; } = "Graphite";
 
         // Appearance
@@ -180,6 +186,9 @@ namespace Islet
         // Interaction
         public bool ScrollVolumeEnabled { get; set; } = true;
         public bool ShowSystemStatus { get; set; } = true;
+
+        /// <summary>Bluetooth headphones', mice's and keyboards' charge: on connecting, when low, and in the menu.</summary>
+        public bool ShowDeviceBattery { get; set; } = true;
         public bool ReplaceVolumePopup { get; set; } = true;
         public ScrollTarget ScrollTarget { get; set; } = ScrollTarget.Spotify;
         public bool RealAudioVisualizer { get; set; } = true;

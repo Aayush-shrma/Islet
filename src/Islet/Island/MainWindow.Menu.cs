@@ -38,6 +38,7 @@ namespace Islet
 
             BuildTimerMenu();
             BuildLookMenus();
+            BuildDevicesMenu();
 
             bool atTop = Settings.IslandEdge == IslandEdge.Top;
             MenuEdge.Header = atTop ? "Move to the bottom" : "Move to the top";

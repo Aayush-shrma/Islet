@@ -83,7 +83,7 @@ namespace Islet
             var look = Group("Look");
 
             ChoiceRow(look, "Theme", null,
-                new[] { "Midnight", "Graphite", "Album tint", "Translucent" },
+                new[] { "Midnight", "Graphite", "Album tint", "Translucent", "Glass" },
                 (int)Settings.Theme,
                 i => { Settings.Theme = (IslandTheme)i; Settings.Save(); });
 
@@ -397,6 +397,10 @@ namespace Islet
             var onIsland = Group("Also on the island");
             SwitchRow(onIsland, "Volume, brightness and devices", "Changes show on the island in a form that matches its look.",
                 Settings.ShowSystemStatus, v => { Settings.ShowSystemStatus = v; Settings.Save(); });
+            SwitchRow(onIsland, "Wireless device batteries",
+                "The charge of Bluetooth headphones, mice and keyboards when they connect, a warning at 20% and 10%, " +
+                "and all of them under Device batteries in the right-click menu. Devices on their own USB receiver don't report it.",
+                Settings.ShowDeviceBattery, v => { Settings.ShowDeviceBattery = v; Settings.Save(); });
             SwitchRow(onIsland, "Use the island instead of the Windows volume pop-up", null,
                 Settings.ReplaceVolumePopup, v => { Settings.ReplaceVolumePopup = v; Settings.Save(); });
             SwitchRow(onIsland, "Mic and camera dots", "A dot beside the island while an app uses your mic (orange) or camera (green).",
@@ -651,8 +655,12 @@ namespace Islet
             if (island.AvailableUpdate == null)
                 _ = ShowInstalledNotesAsync();
 
-            SwitchRow(updates, "Check for updates automatically", "At launch and every 12 hours.",
+            SwitchRow(updates, "Check for updates automatically", "At launch and every 6 hours.",
                 Settings.AutoUpdate, v => { Settings.AutoUpdate = v; Settings.Save(); });
+            SwitchRow(updates, "Install updates automatically",
+                "When an update is found, Islet waits until you're not using it, installs it and restarts in a few seconds. " +
+                "Off, it tells you and waits for a click.",
+                Settings.AutoInstallUpdates, v => { Settings.AutoInstallUpdates = v; Settings.Save(); });
 
             var windows = Group("Windows");
             SwitchRow(windows, "Launch at login", null, StartupShortcut.IsEnabled, v => StartupShortcut.Set(v));

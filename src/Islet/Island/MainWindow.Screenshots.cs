@@ -102,7 +102,7 @@ namespace Islet
                     thumbnail,
                     ScreenshotBadge,
                     0xE722,
-                    OpenShelf,
+                    () => OpenShelf(clipboard: false),
                     DragPath: path));
             });
         }

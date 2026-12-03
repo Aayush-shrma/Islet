@@ -369,6 +369,12 @@
                             <TextBlock Text="&#xEF3C;" Style="{StaticResource MenuGlyph}"/>
                         </MenuItem.Icon>
                     </MenuItem>
+                    <!-- Wireless devices and their charge: filled in as the menu opens -->
+                    <MenuItem x:Name="MenuDevices" Header="Device batteries">
+                        <MenuItem.Icon>
+                            <TextBlock Text="&#xE83F;" Style="{StaticResource MenuGlyph}"/>
+                        </MenuItem.Icon>
+                    </MenuItem>
                     <Separator Style="{StaticResource IslandMenuSeparator}"/>
 
                     <!-- How the island looks, a pick away: filled in as the menu opens, the current one ticked -->
@@ -1219,6 +1225,16 @@
                                     Height="24"
                                     Content="Clear"
                                     Click="ShelfClear_Click"/>
+                            <!-- On the Clipboard tab: the full history, with search -->
+                            <Button x:Name="ClipOpenAll"
+                                    DockPanel.Dock="Right"
+                                    Style="{StaticResource TimerChip}"
+                                    Height="24"
+                                    Margin="0,0,6,0"
+                                    Content="Search all"
+                                    ToolTip="Open the whole clipboard history, with search"
+                                    Visibility="Collapsed"
+                                    Click="ClipOpenAll_Click"/>
                             <Border x:Name="ShelfDragAll"
                                     DockPanel.Dock="Right"
                                     Height="24"
@@ -1236,15 +1252,51 @@
                                            FontWeight="SemiBold"
                                            VerticalAlignment="Center"/>
                             </Border>
-                            <TextBlock Text="Shelf"
-                                       Foreground="White"
-                                       FontSize="13.5"
-                                       FontWeight="SemiBold"
-                                       VerticalAlignment="Center"/>
-                            <TextBlock x:Name="ShelfCount"
-                                       Style="{StaticResource Caption}"
-                                       Margin="7,1,0,0"
-                                       VerticalAlignment="Center"/>
+                            <!-- Two tabs: files (screenshots land here) and recent copies -->
+                            <Border CornerRadius="12"
+                                    Background="#14FFFFFF"
+                                    Padding="2"
+                                    HorizontalAlignment="Left"
+                                    VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal">
+                                    <Border x:Name="ShelfTabFiles"
+                                            CornerRadius="10"
+                                            Padding="10,0"
+                                            Height="20"
+                                            Cursor="Hand"
+                                            Background="#33FFFFFF"
+                                            ToolTip="Files and screenshots"
+                                            MouseLeftButtonUp="ShelfTabFiles_Click">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <TextBlock Text="Shelf"
+                                                       Foreground="White"
+                                                       FontSize="12"
+                                                       FontWeight="SemiBold"/>
+                                            <TextBlock x:Name="ShelfCount"
+                                                       Style="{StaticResource Caption}"
+                                                       Margin="5,1,0,0"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <Border x:Name="ShelfTabClip"
+                                            CornerRadius="10"
+                                            Padding="10,0"
+                                            Height="20"
+                                            Cursor="Hand"
+                                            Background="Transparent"
+                                            ToolTip="Text you copied lately"
+                                            MouseLeftButtonUp="ShelfTabClip_Click">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <TextBlock Text="Clipboard"
+                                                       Foreground="White"
+                                                       FontSize="12"
+                                                       FontWeight="SemiBold"/>
+                                            <TextBlock x:Name="ClipCount"
+                                                       Style="{StaticResource Caption}"
+                                                       Margin="5,1,0,0"/>
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+                            </Border>
                         </DockPanel>
 
                         <ScrollViewer x:Name="ShelfScroller"
@@ -1256,6 +1308,78 @@
                             <StackPanel x:Name="ShelfItems"
                                         Orientation="Horizontal"/>
                         </ScrollViewer>
+
+                        <ScrollViewer x:Name="ClipScroller"
+                                      Grid.Row="1"
+                                      Margin="0,10,0,0"
+                                      Focusable="False"
+                                      Visibility="Collapsed"
+                                      HorizontalScrollBarVisibility="Hidden"
+                                      VerticalScrollBarVisibility="Disabled">
+                            <StackPanel x:Name="ClipItems"
+                                        Orientation="Horizontal"/>
+                        </ScrollViewer>
+
+                        <!-- Clipboard history switched off, or nothing copied yet -->
+                        <StackPanel x:Name="ClipEmpty"
+                                    Grid.Row="1"
+                                    Margin="0,10,0,0"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center"
+                                    Visibility="Collapsed">
+                            <TextBlock x:Name="ClipEmptyText"
+                                       Style="{StaticResource Caption}"
+                                       FontSize="12"
+                                       TextAlignment="Center"
+                                       HorizontalAlignment="Center"/>
+                            <Button x:Name="ClipTurnOn"
+                                    Style="{StaticResource TimerChip}"
+                                    Height="24"
+                                    Margin="0,8,0,0"
+                                    HorizontalAlignment="Center"
+                                    Content="Turn on clipboard history"
+                                    Click="ClipTurnOn_Click"/>
+                        </StackPanel>
+
+                        <!-- Arrows at either end, when there's more to see that way -->
+                        <Border x:Name="ShelfScrollLeft"
+                                Grid.Row="1"
+                                Margin="-10,10,0,14"
+                                Width="22"
+                                Height="22"
+                                CornerRadius="11"
+                                Background="#E62C2C2E"
+                                HorizontalAlignment="Left"
+                                VerticalAlignment="Center"
+                                Cursor="Hand"
+                                Visibility="Collapsed"
+                                MouseLeftButtonUp="ShelfScrollLeft_Click">
+                            <TextBlock Text="&#xE76B;"
+                                       FontFamily="{StaticResource IconFont}"
+                                       FontSize="10"
+                                       Foreground="White"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center"/>
+                        </Border>
+                        <Border x:Name="ShelfScrollRight"
+                                Grid.Row="1"
+                                Margin="0,10,-10,14"
+                                Width="22"
+                                Height="22"
+                                CornerRadius="11"
+                                Background="#E62C2C2E"
+                                HorizontalAlignment="Right"
+                                VerticalAlignment="Center"
+                                Cursor="Hand"
+                                Visibility="Collapsed"
+                                MouseLeftButtonUp="ShelfScrollRight_Click">
+                            <TextBlock Text="&#xE76C;"
+                                       FontFamily="{StaticResource IconFont}"
+                                       FontSize="10"
+                                       Foreground="White"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center"/>
+                        </Border>
                     </Grid>
 
                     <!-- While a file is dragged over: where to let go -->
@@ -2005,7 +2129,8 @@
                 DragLeave="Shelf_DragLeave"
                 Drop="Shelf_Drop">
             <StackPanel Orientation="Horizontal">
-                <TextBlock Text="&#xE8B7;"
+                <TextBlock x:Name="ShelfPillGlyph"
+                           Text="&#xE8B7;"
                            FontFamily="{StaticResource IconFont}"
                            FontSize="11"
                            Foreground="White"

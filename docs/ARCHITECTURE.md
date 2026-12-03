@@ -88,4 +88,6 @@ The app itself is installed to `%LocalAppData%\Islet`.
 
 ## Updates
 
-`UpdateService` checks GitHub Releases at launch and every 12 hours. A release is only offered if it carries a `.sig` file, and the downloaded zip is only installed if `ReleaseSignature` verifies that signature against the public key built into the app. See [SECURITY.md](../SECURITY.md) and [RELEASING.md](RELEASING.md).
+`UpdateService` checks GitHub Releases at launch and every 6 hours. A release is only offered if it carries a `.sig` file, and the downloaded zip is only installed if `ReleaseSignature` verifies that signature against the public key built into the app. See [SECURITY.md](../SECURITY.md) and [RELEASING.md](RELEASING.md).
+
+With "Install updates automatically" on (the default), a copy set up by the installer installs an update by itself: it waits for a quiet moment (the island not open, no notification showing, no timer ringing, no full-screen app), says "Updating to …" and restarts. Each version is tried once; if that fails, the usual "Update failed" notice offers the download page. Development builds never replace themselves.

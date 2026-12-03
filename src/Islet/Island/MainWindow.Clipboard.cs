@@ -51,6 +51,12 @@ namespace Islet
                 clipboardPruneTimer.Stop();
                 clipboardWindow?.Close();
             }
+
+            // Switched on or off from the shelf's Clipboard tab, or from Settings
+            ShowShelfPill();
+
+            if (surface == Surface.Shelf && clipTab)
+                ShowShelfTab(clipboard: true);
         }
 
         void StartClipboardListener()

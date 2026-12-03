@@ -391,9 +391,19 @@ namespace Islet
             if (flyoutLook != flyout)
             {
                 flyoutLook = flyout;
-                IslandShape.Background = flyout ? FlyoutBrush : Brushes.Black;
-                IslandShape.BorderBrush = null;
-                IslandShape.BorderThickness = new Thickness(0);
+
+                // Out of the taskbar it takes the chosen theme again (it used to go plain black here,
+                // which also undid the theme on the first frame after launch)
+                if (flyout)
+                {
+                    IslandShape.Background = FlyoutBrush;
+                    IslandShape.BorderBrush = null;
+                    IslandShape.BorderThickness = new Thickness(0);
+                }
+                else
+                {
+                    ApplyTheme();
+                }
             }
 
             double radius = flyout ? Math.Min(FlyoutRadius, Math.Min(w, h) / 2) : GlyphPattern.IslandRadius(w, h);

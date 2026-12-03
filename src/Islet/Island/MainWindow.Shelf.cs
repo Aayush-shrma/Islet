@@ -3,6 +3,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
@@ -45,7 +46,10 @@ namespace Islet
         bool ShelfOn => Settings.ShelfEnabled;
 
         // Dragging over shows the drop zones even with the shelf off, for "What's using it?"
-        bool ShelfWanted => shelfDragOver && (ShelfOn || LocksOn) || ShelfOn && (draggingOut || shelfOpen && shelf.Items.Count > 0);
+        bool ShelfWanted => shelfDragOver && (ShelfOn || LocksOn) || ShelfOn && (draggingOut || shelfOpen && ShelfHasSomething);
+
+        // Files to show, or the Clipboard tab to open on
+        bool ShelfHasSomething => shelf.Items.Count > 0 || ClipTabUseful;
 
         enum DropZone
         {
@@ -57,7 +61,7 @@ namespace Islet
         DropZone dropZone;
         DropZone[] dropZones = Array.Empty<DropZone>();
 
-        double ShelfHeight => shelf.Items.Count > 0 ? 136 : 100;
+        double ShelfHeight => ShelfHasSomething ? 136 : 100;
 
         void SetUpShelf()
         {
@@ -81,6 +85,14 @@ namespace Islet
 
             shelf.Changed += () => Dispatcher.BeginInvoke(ShelfChanged);
 
+            // The scroll boxes would take the wheel for themselves (and do nothing with it, since
+            // they only scroll sideways), so it's caught on the way down instead
+            ShelfScroller.PreviewMouseWheel += Shelf_PreviewMouseWheel;
+            ClipScroller.PreviewMouseWheel += Shelf_PreviewMouseWheel;
+            ShelfScroller.ScrollChanged += (s, e) => ShowScrollArrows();
+            ClipScroller.ScrollChanged += (s, e) => ShowScrollArrows();
+            SourceInitialized += (s, e) => HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)?.AddHook(SideWheelHook);
+
             Closed += (s, e) =>
             {
                 shelfWatch.Stop();
@@ -88,6 +100,30 @@ namespace Islet
             };
 
             BuildShelfItems();
+            SetUpShelfClipboard();
+        }
+
+        void Shelf_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+        {
+            e.Handled = true;
+            ScrollShelf(e.Delta);
+        }
+
+        const int WM_MOUSEHWHEEL = 0x020E;
+
+        // Sideways on a touchpad, or a tilting wheel: Windows sends these, WPF doesn't pass them on
+        IntPtr SideWheelHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+        {
+            if (msg == WM_MOUSEHWHEEL && surface == Surface.Shelf)
+            {
+                int delta = (short)((wParam.ToInt64() >> 16) & 0xFFFF);
+
+                // Right is positive here, the opposite of the wheel's down
+                ScrollShelf(-delta);
+                handled = true;
+            }
+
+            return IntPtr.Zero;
         }
 
         // Called from ApplySettings
@@ -113,10 +149,16 @@ namespace Islet
             BuildShelfItems();
             ShowShelfPill();
 
+            // The last file gone: over to the clipboard if there's that, else closed
             if (shelf.Items.Count == 0 && shelfOpen)
             {
-                CloseShelf();
-                return;
+                if (!ClipTabUseful)
+                {
+                    CloseShelf();
+                    return;
+                }
+
+                ShowShelfTab(clipboard: true);
             }
 
             // Already showing it: only its height follows the files
@@ -127,12 +169,24 @@ namespace Islet
             }
         }
 
-        void OpenShelf()
+        void OpenShelf() => OpenShelf(null);
+
+        /// <param name="clipboard">Which tab: null keeps the one last used, if it has anything.</param>
+        void OpenShelf(bool? clipboard)
         {
-            if (!ShelfOn || shelf.Items.Count == 0 && !shelfDragOver)
+            if (!ShelfOn || !ShelfHasSomething && !shelfDragOver)
                 return;
 
             shelf.Prune();
+
+            bool wantClip = clipboard ?? clipTab;
+
+            if (wantClip && !ClipTabUseful && shelf.Items.Count > 0)
+                wantClip = false;
+            else if (!wantClip && shelf.Items.Count == 0 && ClipTabUseful)
+                wantClip = true;
+
+            ShowShelfTab(wantClip);
             shelfOpen = true;
             shelfAwayTicks = 0;
             shelfWatch.Start();
@@ -261,7 +315,7 @@ namespace Islet
 
             // Stays open to show what landed, until the pointer moves away
             if (shelf.Items.Count > 0)
-                OpenShelf();
+                OpenShelf(clipboard: false);
 
             // Glides along to the newest, once they're laid out
             if (justAdded.Count > 0)
@@ -369,9 +423,9 @@ namespace Islet
             justAdded = Array.Empty<string>();
 
             int count = shelf.Items.Count;
-            ShelfCount.Text = count == 1 ? "1 file" : $"{count} files";
+            ShelfCount.Text = count > 0 ? count.ToString() : "";
             ShelfPillCount.Text = count.ToString();
-            ShelfDragAll.Visibility = count > 1 ? Visibility.Visible : Visibility.Collapsed;
+            ShelfDragAll.Visibility = count > 1 && !clipTab ? Visibility.Visible : Visibility.Collapsed;
         }
 
         FrameworkElement ShelfTile(string path, bool animate)
@@ -544,7 +598,14 @@ namespace Islet
             }
         }
 
-        void ShelfClear_Click(object sender, RoutedEventArgs e) => shelf.Clear();
+        void ShelfClear_Click(object sender, RoutedEventArgs e)
+        {
+            // Pinned copies stay, as in the full history window
+            if (clipTab)
+                clipboardHistory.Clear();
+            else
+                shelf.Clear();
+        }
 
         // ================= Dragging files out =================
 
@@ -599,26 +660,58 @@ namespace Islet
         void ApplyShelf()
         {
             if (surface == Surface.Shelf && !shelfScroll.IsSettled)
-                ShelfScroller.ScrollToHorizontalOffset(shelfScroll.Value);
+                ActiveShelfScroller.ScrollToHorizontalOffset(shelfScroll.Value);
 
             PlaceShelfPill();
         }
 
+        // The tab showing: files, or recent copies
+        ScrollViewer ActiveShelfScroller => clipTab ? ClipScroller : ShelfScroller;
+
         void ScrollShelf(int delta)
         {
-            double max = ShelfScroller.ScrollableWidth;
+            var scroller = ActiveShelfScroller;
+            double max = scroller.ScrollableWidth;
 
             if (shelfScroll.IsSettled)
-                shelfScroll.Snap(ShelfScroller.HorizontalOffset);
+                shelfScroll.Snap(scroller.HorizontalOffset);
 
             shelfScroll.Target = Math.Clamp(shelfScroll.Target - delta * 0.6, 0, max);
             EnsureRendering();
         }
 
+        // About a third of the row per click
+        void ShelfScrollLeft_Click(object sender, MouseButtonEventArgs e)
+        {
+            e.Handled = true;
+            ScrollShelf(200);
+        }
+
+        void ShelfScrollRight_Click(object sender, MouseButtonEventArgs e)
+        {
+            e.Handled = true;
+            ScrollShelf(-200);
+        }
+
+        void ShowScrollArrows()
+        {
+            var scroller = ActiveShelfScroller;
+            bool any = scroller.Visibility == Visibility.Visible && scroller.ScrollableWidth > 1;
+
+            ShelfScrollLeft.Visibility = any && scroller.HorizontalOffset > 1 ? Visibility.Visible : Visibility.Collapsed;
+            ShelfScrollRight.Visibility = any && scroller.HorizontalOffset < scroller.ScrollableWidth - 1 ? Visibility.Visible : Visibility.Collapsed;
+        }
+
         void ShowShelfPill()
         {
             bool hiddenForApp = IslandHiddenForApp();
-            bool show = ShelfOn && shelf.Items.Count > 0 && surface != Surface.Shelf && !hiddenForApp;
+            bool files = shelf.Items.Count > 0;
+            bool show = ShelfOn && (files || ClipTabUseful) && surface != Surface.Shelf && !hiddenForApp;
+
+            // With no files, the badge leads to the clipboard instead
+            ShelfPillGlyph.Text = files ? "" : "";
+            ShelfPillCount.Visibility = files ? Visibility.Visible : Visibility.Collapsed;
+            ShelfPill.ToolTip = files ? "Files on the shelf, and your clipboard" : "Your clipboard";
 
             ShelfPill.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
             PlaceShelfPill();
