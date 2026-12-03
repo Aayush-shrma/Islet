@@ -566,6 +566,71 @@ namespace Islet.Tests
         }
 
         [Fact]
+        public void TakingInTheSameCopyTwiceDoesNotDoubleIt()
+        {
+            string copy = "{\"Days\":{\"2026-11-05\":{\"Seconds\":600,\"Songs\":{\"Song — A\":600},\"Artists\":{\"A\":600}}},\"CountingSince\":\"2026-11-05\"}";
+            Directory.CreateDirectory(folder);
+            File.WriteAllText(Path.Combine(folder, "listening.json"), copy);
+
+            var stats = new ListeningStats(folder, () => Evening);
+            stats.Add(Evening, "B", "Now", TimeSpan.FromMinutes(1));
+            stats.Save();
+
+            // The same copy put back again, while it runs
+            File.WriteAllText(Path.Combine(folder, "listening.json"), copy);
+            File.SetLastWriteTimeUtc(Path.Combine(folder, "listening.json"), DateTime.UtcNow.AddMinutes(2));
+            stats.Add(Evening, "B", "Now", TimeSpan.FromMinutes(1));
+            stats.Save();
+
+            Assert.Equal(TimeSpan.FromMinutes(10), new ListeningStats(folder, () => Evening).For(new DateTime(2026, 11, 5)).Total);
+        }
+
+        [Fact]
+        public void AStaleCopyCannotWriteAMonthOverWithLess()
+        {
+            var day1 = new DateTime(2026, 12, 1, 12, 0, 0);
+            var day2 = new DateTime(2026, 12, 2, 9, 0, 0);
+
+            // Read before the 1st was counted...
+            var stale = new ListeningStats(folder, () => day2);
+
+            // ...while another counts the 1st and saves it
+            var counting = new ListeningStats(folder, () => day1);
+            counting.Add(day1, "A", "First of December", TimeSpan.FromMinutes(30));
+            counting.Save();
+
+            // The stale one saves the 2nd: the 1st must survive
+            stale.Add(day2, "B", "Second of December", TimeSpan.FromMinutes(5));
+            stale.Save();
+
+            var reopened = new ListeningStats(folder, () => day2);
+            Assert.Equal(TimeSpan.FromMinutes(30), reopened.For(day1).Total);
+            Assert.Equal(TimeSpan.FromMinutes(5), reopened.For(day2).Total);
+        }
+
+        [Fact]
+        public void ADailySnapshotIsTakenAndOnlyTheLast30Kept()
+        {
+            var snapshots = Path.Combine(folder, ListeningStats.MonthFolderName, "snapshots");
+            var now = new DateTime(2026, 10, 1, 12, 0, 0);
+
+            for (int i = 0; i < 35; i++)
+            {
+                var stats = new ListeningStats(folder, () => now);
+                stats.Add(now, "A", "Song", TimeSpan.FromMinutes(1));
+                stats.Save();
+                stats.Add(now, "A", "Song", TimeSpan.FromMinutes(1));
+                stats.Save();
+                now = now.AddDays(1);
+            }
+
+            var kept = Directory.GetDirectories(snapshots);
+            Assert.Equal(ListeningStats.SnapshotsKept, kept.Length);
+            Assert.True(File.Exists(Path.Combine(snapshots, "2026-11-04", "listening.json")));
+            Assert.False(Directory.Exists(Path.Combine(snapshots, "2026-10-02")));
+        }
+
+        [Fact]
         public void ClearingKeepsACopyFirst()
         {
             var stats = new ListeningStats(folder, () => Evening);

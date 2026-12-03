@@ -96,6 +96,14 @@ namespace Islet
                 "How long you listened today, and to whom, on the idle island at 9 PM; on Sundays, the whole week.",
                 Settings.DailyMusicSummary, v => { Settings.DailyMusicSummary = v; Settings.Save(); });
 
+            // The year in music, to watch again: only once it has opened by itself (from 5 December)
+            // and been watched, through to the end of January
+            int wrappedYear = DateTime.Today.Month == 1 ? DateTime.Today.Year - 1 : DateTime.Today.Year;
+            if (island.Listening.WrappedViewed(wrappedYear))
+                Row(summary, "Your year in music",
+                    $"Your top songs, artists, albums and genres of {wrappedYear}, as a slideshow to watch again and share.",
+                    PillButton("Watch", () => island.OpenYearInMusic(wrappedYear)));
+
             // Kept for all time; only you clear it
             Row(summary, "Listening history", "Kept for all time, on this PC. Clearing it keeps a copy beside it, in case.",
                 PillButton("Clear", () =>

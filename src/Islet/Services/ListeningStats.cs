@@ -59,6 +59,9 @@ namespace Islet
     {
         public IReadOnlyList<Ranked> Albums { get; init; } = Array.Empty<Ranked>();
 
+        /// <summary>Time by genre (each artist's genre), longest first; artists whose genre isn't known yet are left out.</summary>
+        public IReadOnlyList<(string Genre, TimeSpan Time)> Genres { get; init; } = Array.Empty<(string, TimeSpan)>();
+
         /// <summary>Time by player ("Spotify", "Apple Music", "Chrome"…), longest first.</summary>
         public IReadOnlyList<(string Source, TimeSpan Time)> Sources { get; init; } = Array.Empty<(string, TimeSpan)>();
 
@@ -163,6 +166,24 @@ namespace Islet
 
             /// <summary>The last day the evening summary was shown, so it's shown once.</summary>
             public string? SummaryShownOn { get; set; }
+
+            /// <summary>Each song's own genre, by song; "" when the catalog doesn't have the song.</summary>
+            public Dictionary<string, string> SongGenres { get; set; } = new();
+
+            /// <summary>When a song's genre was last looked for and not found.</summary>
+            public Dictionary<string, string> SongGenreMissedOn { get; set; } = new();
+
+            /// <summary>Each artist's genre, as the catalog has it; "" when the catalog doesn't know the artist.</summary>
+            public Dictionary<string, string> ArtistGenres { get; set; } = new();
+
+            /// <summary>When an artist's genre was last looked for and not found, so it's tried again only later.</summary>
+            public Dictionary<string, string> GenreMissedOn { get; set; } = new();
+
+            /// <summary>The last year whose "year in music" was shown.</summary>
+            public int? WrappedShownYear { get; set; }
+
+            /// <summary>The last year whose "year in music" was opened and watched.</summary>
+            public int? WrappedViewedYear { get; set; }
         }
 
         readonly string path;
@@ -171,6 +192,15 @@ namespace Islet
 
         // Months with a day changed since the last save: only their files are written
         readonly HashSet<string> dirtyMonths = new(StringComparer.Ordinal);
+
+        // Months you've taken something out of (Forget): written as they are, smaller than on disk
+        readonly HashSet<string> trimmedMonths = new(StringComparer.Ordinal);
+
+        // The day the last snapshot was taken, so there's one a day
+        string? snapshotDay;
+
+        /// <summary>Snapshots kept: the last this many days.</summary>
+        public const int SnapshotsKept = 30;
 
 
         readonly Func<DateTime> clock;
@@ -468,6 +498,7 @@ namespace Islet
 
                 forgot = true;
                 dirtyMonths.Add(MonthOf(key));
+                trimmedMonths.Add(MonthOf(key));
 
                 // Its hours aren't kept apart from the rest; they're taken off in proportion
                 if (day.Hours != null && day.Seconds > 0)
@@ -677,9 +708,17 @@ namespace Islet
                 };
             }).ToList();
 
+            // Genres: each song's time counted towards its own genre, or its artist's when the song's isn't known
+            var genres = new Dictionary<string, double>();
+
+            foreach (var (song, time) in songs)
+                if (GenreOf(song) is string genre)
+                    genres[genre] = genres.GetValueOrDefault(genre) + time;
+
             return new ListeningPeriod(TimeSpan.FromSeconds(seconds), songList, artistList, hours.Select(TimeSpan.FromSeconds).ToList())
             {
                 Albums = albumList,
+                Genres = Ranking(genres).Select(g => (g.Key, TimeSpan.FromSeconds(g.Value))).ToList(),
                 Sources = Ranking(sources).Select(s => (s.Key, TimeSpan.FromSeconds(s.Value))).ToList(),
                 LongestSession = TimeSpan.FromSeconds(longest),
                 LongestSessionStart = longestStart
@@ -809,6 +848,130 @@ namespace Islet
             Save();
         }
 
+        // ================= Genres and the year in music =================
+
+        /// <summary>How long before an artist the catalog didn't know is looked for again.</summary>
+        public static readonly TimeSpan GenreLookAgainAfter = TimeSpan.FromDays(30);
+
+        // A song's genre: its own, or its artist's
+        string? GenreOf(string song)
+        {
+            if (store.SongGenres.TryGetValue(song, out var own) && own.Length > 0)
+                return own;
+
+            int split = song.LastIndexOf(Separator, StringComparison.Ordinal);
+            string artist = split > 0 ? song[(split + Separator.Length)..] : "";
+
+            return artist.Length > 0 && store.ArtistGenres.TryGetValue(artist, out var theirs) && theirs.Length > 0 ? theirs : null;
+        }
+
+        /// <summary>Songs whose own genre hasn't been looked for yet, the most played first, as title and artist.</summary>
+        public IReadOnlyList<(string Title, string Artist)> SongsWithoutGenre(int count)
+        {
+            var listened = new Dictionary<string, double>();
+
+            foreach (var day in store.Days.Values)
+                foreach (var (song, seconds) in day.Songs)
+                    listened[song] = listened.GetValueOrDefault(song) + seconds;
+
+            var today = clock().Date;
+
+            return listened
+                .Where(s => !store.SongGenres.TryGetValue(s.Key, out var genre) ||
+                            (genre.Length == 0 && (FromKey(store.SongGenreMissedOn.GetValueOrDefault(s.Key)) is not DateTime missed ||
+                                                   today - missed >= GenreLookAgainAfter)))
+                .OrderByDescending(s => s.Value)
+                .Take(count)
+                .Select(s =>
+                {
+                    int split = s.Key.LastIndexOf(Separator, StringComparison.Ordinal);
+                    return split > 0 ? (s.Key[..split], s.Key[(split + Separator.Length)..]) : (s.Key, "");
+                })
+                .ToList();
+        }
+
+        /// <summary>A song's own genre as found, or null when the catalog doesn't have the song.</summary>
+        public void SetSongGenre(string title, string artist, string? genre)
+        {
+            string song = SongKey(title, artist.Length > 0 ? artist : null);
+            store.SongGenres[song] = genre ?? "";
+
+            if (genre == null)
+                store.SongGenreMissedOn[song] = Key(clock());
+            else
+                store.SongGenreMissedOn.Remove(song);
+
+            dirty = true;
+        }
+
+        /// <summary>Whether a song's genre comes only from its artist's, which is then worth knowing.</summary>
+        public bool NeedsArtistGenre(string artist) =>
+            artist.Length > 0 && !store.ArtistGenres.ContainsKey(artist);
+
+        /// <summary>Artists whose genre isn't known yet, the most listened to first.</summary>
+        public IReadOnlyList<string> ArtistsWithoutGenre(int count)
+        {
+            var listened = new Dictionary<string, double>();
+
+            foreach (var day in store.Days.Values)
+                foreach (var (artist, seconds) in day.Artists)
+                    listened[artist] = listened.GetValueOrDefault(artist) + seconds;
+
+            var today = clock().Date;
+
+            return listened
+                .Where(a => !store.ArtistGenres.TryGetValue(a.Key, out var genre) ||
+                            (genre.Length == 0 && (FromKey(store.GenreMissedOn.GetValueOrDefault(a.Key)) is not DateTime missed ||
+                                                   today - missed >= GenreLookAgainAfter)))
+                .OrderByDescending(a => a.Value)
+                .Take(count)
+                .Select(a => a.Key)
+                .ToList();
+        }
+
+        /// <summary>An artist's genre as found, or null when the catalog doesn't know the artist.</summary>
+        public void SetGenre(string artist, string? genre)
+        {
+            store.ArtistGenres[artist] = genre ?? "";
+
+            if (genre == null)
+                store.GenreMissedOn[artist] = Key(clock());
+            else
+                store.GenreMissedOn.Remove(artist);
+
+            dirty = true;
+        }
+
+        public bool WrappedShown(int year) => store.WrappedShownYear >= year;
+
+        public void MarkWrappedShown(int year)
+        {
+            store.WrappedShownYear = year;
+            dirty = true;
+            Save();
+        }
+
+        /// <summary>Whether this year's year in music has been opened; until then it isn't offered in the settings.</summary>
+        public bool WrappedViewed(int year) => store.WrappedViewedYear >= year;
+
+        public void MarkWrappedViewed(int year)
+        {
+            if (WrappedViewed(year))
+                return;
+
+            store.WrappedViewedYear = year;
+            dirty = true;
+            Save();
+        }
+
+        /// <summary>
+        /// Whether the year in music is ready to show by itself: from 5 December, once a year, and only
+        /// with a real year to look back on (an hour of music at least).
+        /// </summary>
+        public bool WrappedDue(DateTime now) =>
+            now.Month == 12 && now.Day >= 5 && !WrappedShown(now.Year) &&
+            Period(new DateTime(now.Year, 1, 1), now.Date).Total >= TimeSpan.FromHours(1);
+
         /// <summary>"2 h 14 min", "45 min", "under a minute".</summary>
         public static string Duration(TimeSpan time) =>
             time.TotalMinutes < 1 ? "under a minute"
@@ -851,21 +1014,29 @@ namespace Islet
             // in, not saved over
             if (ChangedOnDisk())
             {
-                Log.Info("listening.json was changed outside Islet; reading it in rather than saving over it");
-                Load();
+                Log.Info("listening.json was changed outside Islet; taking it in rather than saving over it");
+                TakeInChangedFile();
             }
+
+            TakeSnapshot();
 
             try
             {
                 // The months first, so listening.json never speaks of days that aren't written yet
                 foreach (var month in dirtyMonths.ToList())
                 {
+                    // Whatever is already on disk is kept: a day missing from memory, or counted higher
+                    // there, can't be written over with less (unless you took something out yourself)
+                    if (!trimmedMonths.Contains(month))
+                        TakeInFromDisk(month);
+
                     var days = store.Days
                         .Where(d => d.Key.StartsWith(month, StringComparison.Ordinal))
                         .ToDictionary(d => d.Key, d => d.Value);
 
                     SafeFile.WriteAllText(MonthPath(month), JsonSerializer.Serialize(days));
                     dirtyMonths.Remove(month);
+                    trimmedMonths.Remove(month);
                 }
 
                 SafeFile.WriteAllText(path, JsonSerializer.Serialize(store));
@@ -878,6 +1049,130 @@ namespace Islet
                 Log.Error("Saving listening stats failed", ex);
             }
 
+        }
+
+        // listening.json changed by something else (a backup put back, say): combined with what's in memory,
+        // never in place of it, so nothing counted since the last save is lost
+        void TakeInChangedFile()
+        {
+            var disk = SafeFile.Read(path, text => JsonSerializer.Deserialize<Store>(text), "listening stats");
+            NoteOnDisk();
+
+            if (disk == null)
+                return;
+
+            static string Earlier(string a, string b) => string.CompareOrdinal(a, b) <= 0 ? a : b;
+
+            foreach (var (song, known) in disk.Songs)
+                store.Songs.TryAdd(song, known);
+
+            foreach (var (artist, genre) in disk.ArtistGenres)
+                if (genre.Length > 0 || !store.ArtistGenres.ContainsKey(artist))
+                    store.ArtistGenres[artist] = genre;
+
+            foreach (var (song, genre) in disk.SongGenres)
+                if (genre.Length > 0 || !store.SongGenres.ContainsKey(song))
+                    store.SongGenres[song] = genre;
+
+            if (disk.WrappedShownYear > store.WrappedShownYear || store.WrappedShownYear == null)
+                store.WrappedShownYear = disk.WrappedShownYear;
+
+            if (disk.WrappedViewedYear > store.WrappedViewedYear || store.WrappedViewedYear == null)
+                store.WrappedViewedYear = disk.WrappedViewedYear;
+
+            foreach (var (song, day) in disk.FirstHeard)
+                store.FirstHeard[song] = store.FirstHeard.TryGetValue(song, out var had) ? Earlier(had, day) : day;
+
+            foreach (var (artist, day) in disk.FirstHeardArtists)
+                store.FirstHeardArtists[artist] = store.FirstHeardArtists.TryGetValue(artist, out var had) ? Earlier(had, day) : day;
+
+            if (disk.CountingSince != null)
+                store.CountingSince = store.CountingSince == null ? disk.CountingSince : Earlier(store.CountingSince, disk.CountingSince);
+
+            // Days in the old single-file form (a backup from before the month files)
+            if (disk.OldDays is { Count: > 0 } old)
+            {
+                foreach (var (key, day) in old)
+                {
+                    if (store.Days.TryGetValue(key, out var counted))
+                        Merge(counted, day);
+                    else
+                        store.Days[key] = day;
+
+                    dirtyMonths.Add(MonthOf(key));
+                }
+
+                string first = old.Keys.Min(StringComparer.Ordinal)!;
+                store.CountingSince = store.CountingSince == null ? first : Earlier(store.CountingSince, first);
+                Log.Info($"Took in {old.Count} days from the changed listening.json");
+            }
+        }
+
+        // The month's file as it is on disk, combined into what's in memory before it's written over
+        void TakeInFromDisk(string month)
+        {
+            string file = MonthPath(month);
+
+            if (!File.Exists(file))
+                return;
+
+            var onDisk = SafeFile.Read(file, text => JsonSerializer.Deserialize<Dictionary<string, Day>>(text),
+                "listening stats for " + month);
+
+            if (onDisk == null)
+                return;
+
+            foreach (var (key, day) in onDisk)
+            {
+                if (store.Days.TryGetValue(key, out var inMemory))
+                {
+                    if (day.Seconds > inMemory.Seconds + 1)
+                        Log.Info($"Kept the listening on disk for {key}: more was counted there than here");
+
+                    Merge(inMemory, day);
+                }
+                else
+                {
+                    store.Days[key] = day;
+                    Log.Info($"Kept {key} from disk: it wasn't in memory");
+                }
+            }
+        }
+
+        // Once a day, before the first save: a copy of everything, in listening\snapshots\<day>. The
+        // last 30 are kept, so anything that goes wrong can be put back from the day before.
+        void TakeSnapshot()
+        {
+            string today = Key(clock());
+
+            if (snapshotDay == today)
+                return;
+
+            snapshotDay = today;
+
+            try
+            {
+                string folder = Path.Combine(monthFolder, "snapshots", today);
+
+                if (Directory.Exists(folder) || !File.Exists(path))
+                    return;
+
+                Directory.CreateDirectory(folder);
+                File.Copy(path, Path.Combine(folder, "listening.json"));
+
+                foreach (var file in Directory.GetFiles(monthFolder, "????-??.json"))
+                    File.Copy(file, Path.Combine(folder, Path.GetFileName(file)));
+
+                // Only the snapshots themselves are ever tidied away, never the stats
+                foreach (var old in Directory.GetDirectories(Path.Combine(monthFolder, "snapshots"))
+                             .OrderByDescending(d => Path.GetFileName(d), StringComparer.Ordinal)
+                             .Skip(SnapshotsKept))
+                    Directory.Delete(old, recursive: true);
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Taking the daily snapshot of the listening stats failed", ex);
+            }
         }
 
         // listening.json as last read or written, to notice it being changed by something else
@@ -909,23 +1204,32 @@ namespace Islet
             }
         }
 
-        // Two counts of the same day (a restored copy and what was counted since): added together
+        /// <summary>
+        /// Two copies of the same day (one on disk and one in memory, or a restored backup and what was
+        /// counted since) made one, keeping the higher count of everything. Counts only ever grow, so
+        /// the higher one is the more complete; and taking in the same copy twice changes nothing,
+        /// where adding them would count the day double. Songs only one copy has are all kept, so two
+        /// different parts of a day (a morning restored, an evening counted) still add up.
+        /// </summary>
         static void Merge(Day into, Day from)
         {
-            static void Add<T>(Dictionary<string, T> a, Dictionary<string, T> b, Func<T, T, T> plus)
+            static void Higher<T>(Dictionary<string, T> a, Dictionary<string, T> b) where T : IComparable<T>
             {
                 foreach (var (key, value) in b)
-                    a[key] = a.TryGetValue(key, out var had) ? plus(had, value) : value;
+                    if (!a.TryGetValue(key, out var had) || value.CompareTo(had) > 0)
+                        a[key] = value;
             }
 
-            into.Seconds += from.Seconds;
-            Add(into.Artists, from.Artists, (x, y) => x + y);
-            Add(into.Songs, from.Songs, (x, y) => x + y);
-            Add(into.Albums, from.Albums, (x, y) => x + y);
-            Add(into.Sources, from.Sources, (x, y) => x + y);
-            Add(into.Plays, from.Plays, (x, y) => x + y);
-            Add(into.Skips, from.Skips, (x, y) => x + y);
-            Add(into.Streaks, from.Streaks, Math.Max);
+            Higher(into.Artists, from.Artists);
+            Higher(into.Songs, from.Songs);
+            Higher(into.Albums, from.Albums);
+            Higher(into.Sources, from.Sources);
+            Higher(into.Plays, from.Plays);
+            Higher(into.Skips, from.Skips);
+            Higher(into.Streaks, from.Streaks);
+
+            // The day's time: the higher of the two, or what its songs now add up to, if that's more
+            into.Seconds = Math.Max(Math.Max(into.Seconds, from.Seconds), into.Songs.Values.Sum());
 
             if (from.LongestSession > into.LongestSession)
             {
@@ -938,7 +1242,7 @@ namespace Islet
                 into.Hours ??= new double[from.Hours.Length];
 
                 for (int h = 0; h < Math.Min(into.Hours.Length, from.Hours.Length); h++)
-                    into.Hours[h] += from.Hours[h];
+                    into.Hours[h] = Math.Max(into.Hours[h], from.Hours[h]);
             }
         }
 
@@ -966,7 +1270,7 @@ namespace Islet
             // From before the month files: the days move out of listening.json into them
             if (store.OldDays is { Count: > 0 } old)
             {
-                // A day already in the months (counted after this copy was made) gets both counts
+                // A day already in the months: the two copies made one, never counted twice
                 foreach (var (key, day) in old)
                 {
                     if (store.Days.TryGetValue(key, out var counted))

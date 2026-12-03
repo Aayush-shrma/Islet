@@ -713,6 +713,34 @@ namespace Islet
                 await Session.TryTogglePlayPauseAsync();
         }
 
+        /// <summary>Pauses what's playing; true if something was playing (and so was paused).</summary>
+        public async Task<bool> PauseIfPlayingAsync()
+        {
+            try
+            {
+                if (Session == null)
+                    await RefreshAsync();
+
+                return Session is { } session && IsPlaying(session) && await session.TryPauseAsync();
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public async Task ResumeAsync()
+        {
+            try
+            {
+                if (Session != null)
+                    await Session.TryPlayAsync();
+            }
+            catch
+            {
+            }
+        }
+
         public async Task SetShuffleAsync(bool on)
         {
             if (Session != null)

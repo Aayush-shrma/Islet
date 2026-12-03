@@ -26,6 +26,11 @@ namespace Islet
                 listening.Save();
                 screensaver?.Dismiss();
             };
+
+            // Shutting down or restarting Windows ends Islet without it closing, so the stats are
+            // saved the moment Windows says it's going
+            Application.Current.SessionEnding += (s, e) => listening.Save();
+            Microsoft.Win32.SystemEvents.SessionEnding += (s, e) => Dispatcher.Invoke(listening.Save);
         }
 
         // Called every second from the clock
@@ -45,7 +50,125 @@ namespace Islet
                 ?? "Nothing playing";
 
             ShowEveningSummary(now);
+            ShowYearInMusicWhenDue(now);
+            LookUpGenres(now);
             StartScreensaverIfAway();
+        }
+
+        // ================= The year in music =================
+
+        DateTime yearCheckedAt = DateTime.MinValue;
+        WrappedWindow? wrapped;
+
+        // From 5 December, once a year: the year in music opens by itself, the first time you're at the
+        // PC and not in a full-screen app; after that it's in the settings, under Listening
+        void ShowYearInMusicWhenDue(DateTime now)
+        {
+            // Working out a year's stats isn't free: looked at once an hour
+            if (now - yearCheckedAt < TimeSpan.FromHours(1))
+                return;
+
+            yearCheckedAt = now;
+
+            if (!listening.WrappedDue(now))
+                return;
+
+            // Due, but you're away or in a game or film: tried again in five minutes
+            if (AlbumScreensaver.IdleFor() > TimeSpan.FromMinutes(2) ||
+                (fullscreen.ProcessName != null && Settings.ShouldHideFor(fullscreen.ProcessName)))
+            {
+                yearCheckedAt = now - TimeSpan.FromMinutes(55);
+                return;
+            }
+
+            listening.MarkWrappedShown(now.Year);
+            OpenYearInMusic(now.Year);
+            Log.Info($"The {now.Year} year in music opened by itself");
+        }
+
+        /// <summary>The year in music, as a slideshow: the year so far, or a past year whole.</summary>
+        public void OpenYearInMusic(int year)
+        {
+            if (wrapped != null)
+            {
+                wrapped.Activate();
+                return;
+            }
+
+            try
+            {
+                var summary = YearInMusic.From(listening, year, DateTime.Today);
+                // Previews of the top songs play as they're shown, with lookups allowed; what was
+                // playing pauses for them, and goes on when the year in music closes
+                wrapped = new WrappedWindow(summary, file => CoverImage(file),
+                    sound: Settings.LookUpOnline,
+                    pauseMusic: media.PauseIfPlayingAsync,
+                    resumeMusic: media.ResumeAsync);
+                wrapped.Closed += (s, e) => wrapped = null;
+                wrapped.Show();
+                listening.MarkWrappedViewed(year);
+                Log.Info($"Year in music opened for {year}");
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Opening the year in music failed", ex);
+                wrapped = null;
+            }
+        }
+
+        // ================= Genres =================
+
+        // Each song's genre, from Apple's catalog, a few at a time in the background, the most played
+        // first; an artist's only when the catalog doesn't have its song. Only with lookups allowed.
+        DateTime nextGenreLook = DateTime.Now.AddMinutes(2);
+        bool lookingUpGenres;
+
+        async void LookUpGenres(DateTime now)
+        {
+            if (lookingUpGenres || now < nextGenreLook || !Settings.LookUpOnline)
+                return;
+
+            lookingUpGenres = true;
+            nextGenreLook = now.AddMinutes(5);
+
+            try
+            {
+                foreach (var (title, artist) in listening.SongsWithoutGenre(12))
+                {
+                    var (answered, genre) = await GenreService.ForSongAsync(title, artist);
+
+                    // Offline, or the catalog busy: tried again in a while
+                    if (!answered)
+                    {
+                        nextGenreLook = DateTime.Now.AddMinutes(30);
+                        break;
+                    }
+
+                    listening.SetSongGenre(title, artist, genre);
+
+                    if (genre == null && listening.NeedsArtistGenre(artist))
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(4));
+                        var (known, theirs) = await GenreService.ForArtistAsync(artist);
+
+                        if (known)
+                            listening.SetGenre(artist, theirs);
+                    }
+
+                    // Gently: a few seconds apart, so the catalog isn't asked too often
+                    await Task.Delay(TimeSpan.FromSeconds(4));
+                }
+
+                listening.Save();
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Looking up genres failed", ex);
+            }
+            finally
+            {
+                lookingUpGenres = false;
+            }
         }
 
         // Once a day, in the evening, if there was enough music to talk about
