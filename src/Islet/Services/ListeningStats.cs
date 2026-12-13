@@ -184,6 +184,10 @@ namespace Islet
 
             /// <summary>The last year whose "year in music" was opened and watched.</summary>
             public int? WrappedViewedYear { get; set; }
+
+            /// <summary>The day the year in music was first opened, and that day as it stood then: the recap stops there.</summary>
+            public string? WrappedFrozenOn { get; set; }
+            public Day? WrappedFrozenDay { get; set; }
         }
 
         readonly string path;
@@ -206,6 +210,7 @@ namespace Islet
         readonly Func<DateTime> clock;
         Store store = new();
         DateTime lastSaved = DateTime.MinValue;
+        string? lastWritten;
         bool dirty;
 
         // The song playing now, and for how long without a break, to count plays and skips
@@ -251,7 +256,7 @@ namespace Islet
         {
             // A mix or full album isn't one song; a sped-up or slowed edit isn't the song as
             // released; and on a music video, anything this short is the ad before it
-            if (track.Mix || track.Edited || (track.Source == MediaSource.Browser && track.Duration > TimeSpan.Zero && track.Duration < TimeSpan.FromSeconds(40)))
+            if (track.Mix || track.Edited || track.Site == BrowserPreviews.Twitch || (track.Source == MediaSource.Browser && track.Duration > TimeSpan.Zero && track.Duration < TimeSpan.FromSeconds(40)))
                 return false;
 
             // An empty artist is filled in with the player's name for the island
@@ -493,12 +498,22 @@ namespace Islet
 
             foreach (var (key, day) in store.Days)
             {
-                if (!day.Songs.Remove(song, out double seconds))
+                if (!TakeOut(day))
                     continue;
 
                 forgot = true;
                 dirtyMonths.Add(MonthOf(key));
                 trimmedMonths.Add(MonthOf(key));
+            }
+
+            // The recap's copy of its day too
+            if (store.WrappedFrozenDay != null)
+                forgot |= TakeOut(store.WrappedFrozenDay);
+
+            bool TakeOut(Day day)
+            {
+                if (!day.Songs.Remove(song, out double seconds))
+                    return false;
 
                 // Its hours aren't kept apart from the rest; they're taken off in proportion
                 if (day.Hours != null && day.Seconds > 0)
@@ -522,6 +537,7 @@ namespace Islet
                 day.Plays.Remove(song);
                 day.Skips.Remove(song);
                 day.Streaks.Remove(song);
+                return true;
             }
 
             store.Songs.Remove(song);
@@ -608,15 +624,22 @@ namespace Islet
         static IEnumerable<KeyValuePair<string, double>> Ranking(Dictionary<string, double> counts) =>
             counts.OrderByDescending(c => c.Value).ThenBy(c => c.Key, StringComparer.Ordinal);
 
-        IEnumerable<Day> DaysBetween(DateTime first, DateTime last)
+        IEnumerable<Day> DaysBetween(DateTime first, DateTime last, bool recap = false)
         {
             for (var date = first.Date; date <= last.Date; date = date.AddDays(1))
-                if (store.Days.TryGetValue(Key(date), out var day))
+                if (DayAt(Key(date), recap) is Day day)
                     yield return day;
         }
 
-        /// <summary>Everything that played from <paramref name="first"/> to <paramref name="last"/>, both days included.</summary>
-        public ListeningPeriod Period(DateTime first, DateTime last)
+        // For the recap, the day it was first opened is that day as it stood then
+        Day? DayAt(string key, bool recap) =>
+            recap && key == store.WrappedFrozenOn ? store.WrappedFrozenDay : store.Days.GetValueOrDefault(key);
+
+        /// <summary>
+        /// Everything that played from <paramref name="first"/> to <paramref name="last"/>, both days included;
+        /// with <paramref name="recap"/>, the day the year in music was first opened only up to that moment.
+        /// </summary>
+        public ListeningPeriod Period(DateTime first, DateTime last, bool recap = false)
         {
             double seconds = 0;
             var songs = new Dictionary<string, double>();
@@ -630,7 +653,7 @@ namespace Islet
             double longest = 0;
             DateTime? longestStart = null;
 
-            foreach (var day in DaysBetween(first, last))
+            foreach (var day in DaysBetween(first, last, recap))
             {
                 seconds += day.Seconds;
                 Merge(songs, day.Songs);
@@ -794,16 +817,16 @@ namespace Islet
         /// stretches starting where <paramref name="startOf"/> puts each day (its week, month or year).
         /// Stretches with nothing are included, so a chart has no gaps.
         /// </summary>
-        public IReadOnlyList<(DateTime Start, TimeSpan Total)> Totals(DateTime first, DateTime last, Func<DateTime, DateTime> startOf)
+        public IReadOnlyList<(DateTime Start, TimeSpan Total)> Totals(DateTime first, DateTime last, Func<DateTime, DateTime> startOf, bool recap = false)
         {
             var totals = new SortedDictionary<DateTime, double>();
 
             for (var d = startOf(first.Date); d <= last.Date; d = NextStart(d, startOf))
                 totals[d] = 0;
 
-            foreach (var (key, day) in store.Days)
+            foreach (var key in store.Days.Keys)
             {
-                if (FromKey(key) is not DateTime date || date < first.Date || date > last.Date)
+                if (FromKey(key) is not DateTime date || date < first.Date || date > last.Date || DayAt(key, recap) is not Day day)
                     continue;
 
                 var start = startOf(date);
@@ -956,13 +979,29 @@ namespace Islet
 
         public void MarkWrappedViewed(int year)
         {
-            if (WrappedViewed(year))
+            var now = clock();
+
+            if (WrappedViewed(year) && (WrappedFrozenAt(year) != null || now.Year != year))
                 return;
 
             store.WrappedViewedYear = year;
+
+            if (now.Year == year)
+            {
+                // Today as it stands now: the recap won't take in anything played after this
+                store.WrappedFrozenOn = Key(now);
+                store.WrappedFrozenDay = store.Days.TryGetValue(store.WrappedFrozenOn, out var today)
+                    ? JsonSerializer.Deserialize<Day>(JsonSerializer.Serialize(today))
+                    : new Day();
+            }
+
             dirty = true;
             Save();
         }
+
+        /// <summary>The day this year's year in music was first opened, the last day it counts; null before.</summary>
+        public DateTime? WrappedFrozenAt(int year) =>
+            FromKey(store.WrappedFrozenOn) is DateTime day && day.Year == year ? day : null;
 
         /// <summary>
         /// Whether the year in music is ready to show by itself: from 5 December, once a year, and only
@@ -1016,6 +1055,7 @@ namespace Islet
             {
                 Log.Info("listening.json was changed outside Islet; taking it in rather than saving over it");
                 TakeInChangedFile();
+                lastWritten = null;
             }
 
             TakeSnapshot();
@@ -1039,7 +1079,15 @@ namespace Islet
                     trimmedMonths.Remove(month);
                 }
 
-                SafeFile.WriteAllText(path, JsonSerializer.Serialize(store));
+                // Most minutes only the day counts (in the month files) change: the rest isn't rewritten unchanged
+                string json = JsonSerializer.Serialize(store);
+
+                if (json != lastWritten || !File.Exists(path))
+                {
+                    SafeFile.WriteAllText(path, json);
+                    lastWritten = json;
+                }
+
                 NoteOnDisk();
                 dirty = false;
                 lastSaved = DateTime.UtcNow;
@@ -1079,6 +1127,9 @@ namespace Islet
 
             if (disk.WrappedViewedYear > store.WrappedViewedYear || store.WrappedViewedYear == null)
                 store.WrappedViewedYear = disk.WrappedViewedYear;
+
+            if (string.CompareOrdinal(disk.WrappedFrozenOn, store.WrappedFrozenOn) > 0)
+                (store.WrappedFrozenOn, store.WrappedFrozenDay) = (disk.WrappedFrozenOn, disk.WrappedFrozenDay);
 
             foreach (var (song, day) in disk.FirstHeard)
                 store.FirstHeard[song] = store.FirstHeard.TryGetValue(song, out var had) ? Earlier(had, day) : day;

@@ -63,6 +63,7 @@ namespace Islet.Tests
         [InlineData("Spotify – Web Player: Music for everyone - Microsoft Edge", "", "Spotify Web")]
         [InlineData("Dreams by Fleetwood Mac – Apple Music - Google Chrome", "Fleetwood Mac", "Apple Music Web")]
         [InlineData("Stream Some Track by Someone | Listen online for free on SoundCloud - Brave", "Someone", "SoundCloud")]
+        [InlineData("xQc - Twitch - Google Chrome", "xQc", "Twitch")]
         [InlineData("Some page - Brave", "Someone", null)]
         public void TellsTheSiteFromItsTab(string window, string artist, string? site) =>
             Assert.Equal(site, BrowserPreviews.SiteOf(window, artist));

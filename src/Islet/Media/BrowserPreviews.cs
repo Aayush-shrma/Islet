@@ -167,6 +167,9 @@ namespace Islet
         public const string YouTubeMusic = "YouTube Music";
         public const string YouTube = "YouTube";
 
+        // Streams: the streamer's square avatar and name look like a cover and an artist, but it's never a song
+        public const string Twitch = "Twitch";
+
         /// <summary>
         /// Whether a browser player may show, by the site it's on. YouTube Music and YouTube have
         /// switches of their own: YouTube Music is all music, and YouTube shows only its songs, never
@@ -204,6 +207,9 @@ namespace Islet
 
             if (Has("- YouTube") || Has("– YouTube"))
                 return YouTube;
+
+            if (Has("- Twitch") || Has("– Twitch"))
+                return Twitch;
 
             if (Has("Apple Music"))
                 return "Apple Music Web";

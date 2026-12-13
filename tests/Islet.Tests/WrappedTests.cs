@@ -140,6 +140,34 @@ public sealed class YearInMusicTests : IDisposable
         Assert.Equal(start.AddDays(3).Date, year.BusiestDay);
     }
 
+    [Fact]
+    public void The_year_stops_where_it_was_first_opened_while_the_stats_go_on()
+    {
+        var now = new DateTime(2026, 12, 5, 10, 0, 0);
+        var stats = new ListeningStats(folder, () => now);
+        stats.Add(now.AddDays(-1), "A", "Song", TimeSpan.FromMinutes(60));
+        stats.Add(now, "A", "Song", TimeSpan.FromMinutes(30));
+
+        stats.MarkWrappedViewed(2026);
+
+        // Later that day and the days after: in the stats, not in the year
+        now = now.AddHours(5);
+        stats.Add(now, "B", "Later", TimeSpan.FromMinutes(20));
+        now = now.AddDays(2);
+        stats.Add(now, "B", "Later", TimeSpan.FromMinutes(40));
+        stats.MarkWrappedViewed(2026);
+        stats.Save();
+
+        foreach (var s in new[] { stats, new ListeningStats(folder, () => now) })
+        {
+            var year = YearInMusic.From(s, 2026, now.Date);
+            Assert.Equal(TimeSpan.FromMinutes(90), year.Total);
+            Assert.Equal(1, year.Songs);
+            Assert.Equal(TimeSpan.FromMinutes(50), s.For(new DateTime(2026, 12, 5)).Total);
+            Assert.Equal(TimeSpan.FromMinutes(150), s.Period(new DateTime(2026, 1, 1), now.Date).Total);
+        }
+    }
+
     static JsonElement Results(string json) => JsonDocument.Parse(json).RootElement;
 
     [Fact]

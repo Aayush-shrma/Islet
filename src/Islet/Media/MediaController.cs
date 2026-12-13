@@ -415,7 +415,7 @@ namespace Islet
                         cover = null;
 
                     coverSeen = cover != null;
-                    music = BrowserPreviews.IsMusic(artist, album, cover != null && ArtworkService.IsSquare(cover));
+                    music = site != BrowserPreviews.Twitch && BrowserPreviews.IsMusic(artist, album, cover != null && ArtworkService.IsSquare(cover));
                 }
 
                 var timeline = session.GetTimelineProperties();
@@ -616,7 +616,7 @@ namespace Islet
                 if (!seen.TryGetValue(session, out var info))
                     return false;
 
-                music |= (info.Song != null || info.Mix) && info.Title == media.Title;
+                music = (music && info.Site != BrowserPreviews.Twitch) || ((info.Song != null || info.Mix) && info.Title == media.Title);
 
                 if (!music && !videosToo)
                 {

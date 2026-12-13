@@ -132,6 +132,30 @@ namespace Islet.Tests
         }
 
         [Fact]
+        public void ListeningJsonIsRewrittenOnlyWhenItChanges()
+        {
+            var stats = new ListeningStats(folder, () => Evening);
+            stats.Add(Evening, "A", "Song", TimeSpan.FromMinutes(1));
+            stats.Save();
+
+            string file = Path.Combine(folder, "listening.json");
+            var written = File.GetLastWriteTimeUtc(file);
+
+            // The same song playing on: only its month's counts change
+            stats.Add(Evening.AddMinutes(1), "A", "Song", TimeSpan.FromMinutes(1));
+            stats.Save();
+            Assert.Equal(written, File.GetLastWriteTimeUtc(file));
+            Assert.Equal(TimeSpan.FromMinutes(2), new ListeningStats(folder, () => Evening).For(Evening).Total);
+
+            // A new song is something listening.json keeps
+            Thread.Sleep(20);
+            stats.Add(Evening.AddMinutes(2), "B", "Other", TimeSpan.FromMinutes(1));
+            stats.Save();
+            Assert.NotEqual(written, File.GetLastWriteTimeUtc(file));
+            Assert.Contains("Other", File.ReadAllText(file));
+        }
+
+        [Fact]
         public void AnOldSingleFileMovesIntoMonths()
         {
             Directory.CreateDirectory(folder);

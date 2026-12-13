@@ -27,13 +27,16 @@ namespace Islet
         public int Albums => Period.Albums.Count;
         public int Genres => Period.Genres.Count;
 
-        /// <summary>From 1 January to today (or the year's end, for a past year); counting from when it began, if later.</summary>
+        /// <summary>
+        /// From 1 January to the moment it was first opened (before that, today; for a past year never
+        /// opened, the year's end); counting from when it began, if later.
+        /// </summary>
         public static YearInMusic From(ListeningStats stats, int year, DateTime today)
         {
             var first = new DateTime(year, 1, 1);
-            var last = today.Year == year ? today.Date : new DateTime(year, 12, 31);
-            var period = stats.Period(first, last);
-            var days = stats.Totals(first, last, d => d.Date);
+            var last = stats.WrappedFrozenAt(year) ?? (today.Year == year ? today.Date : new DateTime(year, 12, 31));
+            var period = stats.Period(first, last, recap: true);
+            var days = stats.Totals(first, last, d => d.Date, recap: true);
             var busiest = days.OrderByDescending(d => d.Total).FirstOrDefault();
 
             var counting = stats.FirstDay is DateTime began && began > first ? began : first;
