@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
@@ -84,6 +85,15 @@ namespace Islet
         double portHeight;
         double portWidth;
         double barWidth;
+
+        // High performance: the line being sung lights up letter by letter, with a soft glow
+        bool sweep;
+        bool sweeping;
+        int sweptLine = -1;
+        readonly List<(SolidColorBrush[] Brushes, int[] At, Pop[] Words)> letters = new();
+
+        // A word of the line, which rises and swells a little as it's sung
+        sealed record Pop(ScaleTransform Grow, TranslateTransform Lift, int Start, int End);
 
         // State
         string shownSong = "";
@@ -338,7 +348,14 @@ namespace Islet
 
             // Lyrics, to the right of the column; or, with none, a large clock
             double portLeft = left + side + gap;
-            portHeight = screenHeight * 0.76;
+            // The lyrics run the screen's full height. Between the top of the cover and a little below
+            // its title they're sharp; past either edge of that band they blur more the further out
+            // they go. The line being sung sits in the middle, as in the release, the first one there
+            // from the start; sung lines move up into the blur
+            portHeight = screenHeight;
+            clearTop = columnTop;
+            clearBottom = screenHeight * 0.8;
+            focusY = screenHeight * 0.44;
 
             port.Width = portWidth;
             port.Height = portHeight;
@@ -346,15 +363,20 @@ namespace Islet
                 new GradientStopCollection
                 {
                     new(Color.FromArgb(0, 0, 0, 0), 0),
-                    new(Color.FromArgb(255, 0, 0, 0), 0.14),
-                    new(Color.FromArgb(255, 0, 0, 0), 0.82),
+                    new(Color.FromArgb(255, 0, 0, 0), 0.06),
+                    new(Color.FromArgb(255, 0, 0, 0), 0.92),
                     new(Color.FromArgb(0, 0, 0, 0), 1)
-                }, new Point(0, 0), new Point(0, 1));
+                }, new Point(0, 0), new Point(0, portHeight))
+            {
+                // Measured on the screen, not on the lyrics: relative, it sat on whichever line was first
+                // and faded the opening line of every song
+                MappingMode = BrushMappingMode.Absolute
+            };
             lines.RenderTransform = scrollShift;
             port.Children.Add(lines);
 
             Canvas.SetLeft(port, portLeft);
-            Canvas.SetTop(port, (screenHeight - portHeight) / 2);
+            Canvas.SetTop(port, 0);
             content.Children.Add(port);
 
             Dress(bigClock, portWidth, 150 * u, FontWeights.Light, 1, maxLines: 1);
@@ -558,7 +580,7 @@ namespace Islet
         readonly System.Diagnostics.Stopwatch slowClock = new();
         bool hooked;
 
-        bool Moving => progress < 1 || closing || songFade > 0 || !settled || LineChangeSoon();
+        bool Moving => progress < 1 || closing || songFade > 0 || !settled || sweeping || LineChangeSoon();
 
         // A line is sung a little early, so it's lit as the voice starts
         static readonly TimeSpan LyricLead = TimeSpan.FromMilliseconds(200);
@@ -629,7 +651,11 @@ namespace Islet
 
             int cap = PerformanceProfile.For(AppSettings.Current.Performance).ContinuousFps;
 
-            if (cap > 0 && lastFrame != TimeSpan.Zero && (at - lastFrame).TotalSeconds < 1.0 / cap - 0.004)
+            // Only the slow drift is held to the cap: opening, closing, a new song and a line change
+            // run at the screen's own rate, or they stutter
+            bool changing = progress < 1 || closing || songFade > 0 || !settled;
+
+            if (!changing && cap > 0 && lastFrame != TimeSpan.Zero && (at - lastFrame).TotalSeconds < 1.0 / cap - 0.004)
                 return;
 
             double dt = lastFrame == TimeSpan.Zero ? 1.0 / 60 : Math.Clamp((at - lastFrame).TotalSeconds, 0, 0.1);
@@ -675,11 +701,15 @@ namespace Islet
                     backdropBefore.Source = null;
             }
 
-            // The backdrop wanders very slowly; the cover's colours are taken up gradually
-            double scale = 1.12 + 0.035 * Math.Sin(time * 0.07);
-            drift.ScaleX = drift.ScaleY = scale;
-            driftShift.X = Math.Sin(time * 0.045) * screenWidth * 0.014;
-            driftShift.Y = Math.Cos(time * 0.037) * screenHeight * 0.014;
+            // The backdrop wanders very slowly; the cover's colours are taken up gradually. In Low,
+            // drawn without the graphics card, it holds still: moving it redraws the whole screen
+            if (!Plain)
+            {
+                double scale = 1.12 + 0.035 * Math.Sin(time * 0.07);
+                drift.ScaleX = drift.ScaleY = scale;
+                driftShift.X = Math.Sin(time * 0.045) * screenWidth * 0.014;
+                driftShift.Y = Math.Cos(time * 0.037) * screenHeight * 0.014;
+            }
 
             tint = Lerp(tint, tintTarget, 1 - Math.Exp(-dt * 2.2));
             tintBrush.Color = tint;
@@ -719,7 +749,7 @@ namespace Islet
             int index = LyricsService.IndexAt(laidOut, position + LyricLead);
             int focus = Math.Max(index, 0);
 
-            scrollTarget = portHeight * 0.42 - (tops[focus] + heights[focus] / 2);
+            scrollTarget = focusY - (tops[focus] + heights[focus] / 2);
 
             // A critically damped spring: it eases into each line and comes to rest without
             // overshooting and drifting back
@@ -747,8 +777,8 @@ namespace Islet
             if (Math.Abs(scrollShift.Y - scroll) > 0.02)
                 scrollShift.Y = scroll;
 
-            int first = Math.Max(0, focus - 6);
-            int last = Math.Min(laidOut.Count - 1, focus + 6);
+            int first = Math.Max(0, focus - 8);
+            int last = Math.Min(laidOut.Count - 1, focus + 9);
 
             for (int i = shownFirst; i <= shownLast; i++)
                 if (i < first || i > last)
@@ -759,11 +789,12 @@ namespace Islet
 
             for (int i = first; i <= last; i++)
             {
-                int distance = index < 0 ? i + 1 : Math.Abs(i - index);
-                double lit = distance == 0 ? 1 : distance == 1 ? 0.5 : distance == 2 ? 0.3 : 0.16;
+                // Before the first line is sung, it waits in the middle as plain as the rest
+                int distance = Math.Abs(i - focus) + (index < 0 ? 1 : 0);
+                double lit = distance == 0 ? 1 : distance == 1 ? 0.74 : distance == 2 ? 0.66 : 0.6;
 
                 if (!track.Playing)
-                    lit *= 0.7;
+                    lit *= 0.9;
 
                 if (Math.Abs(glow[i] - lit) > 0.004)
                     settled = false;
@@ -776,15 +807,281 @@ namespace Islet
                 if (block.Visibility != Visibility.Visible)
                     block.Visibility = Visibility.Visible;
 
-                if (Math.Abs(block.Opacity - glow[i]) > 0.004)
-                {
-                    block.Opacity = glow[i];
+                if (Math.Abs(shaded[i] - glow[i]) > 0.004)
+                    Shade(i, glow[i]);
 
-                    double size = 0.88 + 0.12 * Math.Clamp((glow[i] - 0.16) / 0.84, 0, 1);
-                    var scale = (ScaleTransform)block.RenderTransform;
-                    scale.ScaleX = scale.ScaleY = size;
+                Blur(i);
+            }
+
+            if (sweep)
+                Sweep(index, position, track.Playing);
+        }
+
+        static bool Plain => AppSettings.Current.Performance == PerformanceMode.Low;
+
+        // How bright each line's text was last drawn
+        double[] shaded = Array.Empty<double>();
+
+        // Lines are dimmed by drawing them grey, not by fading them: faded, the backdrop shows through
+        // and they look muddy. The line being sung is shaded letter by letter in Sweep instead
+        void Shade(int i, double level)
+        {
+            shaded[i] = level;
+
+            if (sweep && i == sweptLine)
+                return;
+
+            var color = Grey(level);
+
+            if (sweep)
+                foreach (var brush in letters[i].Brushes)
+                    brush.Color = color;
+            else
+                ((SolidColorBrush)blocks[i].Foreground).Color = color;
+        }
+
+        static Color Grey(double level)
+        {
+            byte v = (byte)(255 * Math.Clamp(level, 0, 1));
+            return Color.FromRgb(v, v, v);
+        }
+
+        // Letters still to be sung, and where the glow sits
+        const double Unsung = 0.66;
+
+        Color glowColor = Colors.White;
+
+        // The sharp band of the lyrics, and where in it the line being sung sits, from the screen's top
+        double clearTop, clearBottom, focusY;
+
+        // A line past the sharp band blurs by its distance from it, up to this much
+        void Blur(int i)
+        {
+            double middle = tops[i] + heights[i] / 2 + scroll;
+            double past = Math.Max(Math.Max(clearTop - middle, middle - clearBottom), 0);
+            double radius = Plain ? 0 : Math.Min(past * 0.035, 7 * unit);
+            var block = blocks[i];
+
+            if (radius < 0.5)
+            {
+                if (block.Effect != null)
+                    block.Effect = null;
+            }
+            else if (block.Effect is BlurEffect blur)
+            {
+                if (Math.Abs(blur.Radius - radius) > 0.2)
+                    blur.Radius = radius;
+            }
+            else
+            {
+                block.Effect = new BlurEffect { Radius = radius, RenderingBias = RenderingBias.Performance };
+            }
+        }
+
+        // The line being sung, lit letter by letter as it's sung; the one before is left whole
+        void Sweep(int index, TimeSpan position, bool playing)
+        {
+            if (index != sweptLine)
+            {
+                if (sweptLine >= 0 && sweptLine < blocks.Count)
+                {
+                    int before = sweptLine;
+                    sweptLine = -1;
+                    Shade(before, glow[before]);
+
+                    // Left as sung, even if the line moved on before it finished
+                    foreach (var word in letters[sweptLine].Words)
+                        Raise(word, 1);
+
+                    blocks[sweptLine].CacheMode = new BitmapCache { RenderAtScale = 1, SnapsToDevicePixels = false };
+                }
+
+                sweptLine = index;
+
+                if (index >= 0)
+                {
+                    // Redrawn each frame while it fills, so not kept as a picture
+                    blocks[index].CacheMode = null;
+                    // A tight glow that makes the letters themselves shine, and a wide soft one round them
+                    haloBrushes = Array.Empty<SolidColorBrush>();
+                    halos.Add((Halo(index, 5 * unit), 1, index));
+                    halos.Add((Halo(index, 22 * unit), 0.85, index));
                 }
             }
+
+            sweeping = false;
+
+            // Each line's glow follows its brightness: full while it's sung, fading away as it dims
+            // after, so a sung line goes back to plain as it moves up
+            for (int h = halos.Count - 1; h >= 0; h--)
+            {
+                var (copy, strength, of) = halos[h];
+                double shine = strength * Math.Clamp((glow[of] - 0.74) / 0.26, 0, 1);
+                copy.Opacity = shine;
+
+                if (of != index && shine < 0.01)
+                {
+                    lines.Children.Remove(copy);
+                    halos.RemoveAt(h);
+                }
+            }
+
+            if (index < 0)
+                return;
+
+            var (line, at, pops) = letters[index];
+            var lyric = laidOut![index];
+            var next = index + 1 < laidOut.Count ? laidOut[index + 1].Time : (TimeSpan?)null;
+            // A line with no words shows "♪"
+            int length = Math.Max(lyric.Text.Length, 1);
+
+            // Timed word by word: each lit as it's sung. Otherwise spread over the line, a little early
+            double fill = lyric.Words is { Count: > 0 } words
+                ? WordFill(words, length, position)
+                : SweepFill(lyric.Time, next, length, position + LyricLead);
+
+            for (int k = 0; k < line.Length; k++)
+            {
+                var color = Grey(glow[index] * (Unsung + (1 - Unsung) * Smooth(Math.Clamp(fill - at[k], 0, 1))));
+
+                if (line[k].Color != color)
+                    line[k].Color = color;
+
+                // Only what's been sung glows
+                byte shine = (byte)(255 * Smooth(Math.Clamp(fill - at[k], 0, 1)));
+
+                if (k < haloBrushes.Length && haloBrushes[k].Color != Color.FromArgb(shine, glowColor.R, glowColor.G, glowColor.B))
+                    haloBrushes[k].Color = Color.FromArgb(shine, glowColor.R, glowColor.G, glowColor.B);
+            }
+
+
+            foreach (var word in pops)
+                Raise(word, Math.Clamp((fill - word.Start) / Math.Max(word.End - word.Start, 1), 0, 1));
+
+            sweeping = playing && fill < length;
+        }
+
+        // The glow: blurred copies of the line behind it, lit only where it's been sung. On the line
+        // itself an effect would draw its text as a soft picture; this way the text stays sharp
+        readonly List<(TextBlock Copy, double Strength, int Line)> halos = new();
+        SolidColorBrush[] haloBrushes = Array.Empty<SolidColorBrush>();
+
+        TextBlock Halo(int index, double radius)
+        {
+            var block = blocks[index];
+            var pops = letters[index].Words;
+            string text = laidOut![index].Text.Length == 0 ? "♪" : laidOut[index].Text;
+
+            var copy = new TextBlock
+            {
+                Width = block.Width,
+                TextWrapping = block.TextWrapping,
+                FontSize = block.FontSize,
+                FontWeight = block.FontWeight,
+                FontFamily = block.FontFamily,
+                RenderTransformOrigin = block.RenderTransformOrigin,
+                RenderTransform = block.RenderTransform,
+                IsHitTestVisible = false,
+                Effect = new BlurEffect { Radius = radius, RenderingBias = RenderingBias.Performance }
+            };
+
+            // Laid out as the line is, word for word, and moving with its words; the copies share brushes
+            var shared = haloBrushes;
+            var brushes = new List<SolidColorBrush>();
+            var each = System.Globalization.StringInfo.GetTextElementEnumerator(text);
+            TextBlock? word = null;
+            int w = -1;
+
+            while (each.MoveNext())
+            {
+                string letter = each.GetTextElement();
+                var brush = brushes.Count < shared.Length ? shared[brushes.Count] : new SolidColorBrush(Colors.Transparent);
+                brushes.Add(brush);
+                var run = new Run(letter) { Foreground = brush };
+
+                if (string.IsNullOrWhiteSpace(letter))
+                {
+                    word = null;
+                    copy.Inlines.Add(run);
+                    continue;
+                }
+
+                if (word == null && ++w < pops.Length)
+                {
+                    word = new TextBlock
+                    {
+                        RenderTransformOrigin = new Point(0.5, 1),
+                        RenderTransform = new TransformGroup { Children = { pops[w].Grow, pops[w].Lift } }
+                    };
+                    copy.Inlines.Add(new InlineUIContainer(word) { BaselineAlignment = BaselineAlignment.Baseline });
+                }
+
+                if (word != null)
+                    word.Inlines.Add(run);
+                else
+                    copy.Inlines.Add(run);
+            }
+
+            haloBrushes = brushes.ToArray();
+            Canvas.SetTop(copy, tops[index]);
+            lines.Children.Insert(lines.Children.IndexOf(block), copy);
+            return copy;
+        }
+
+        // Rises as it's sung and stays up; swells most halfway through, so each word pops as it goes
+        void Raise(Pop word, double sung)
+        {
+            double lift = -5 * unit * Smooth(sung);
+            double grow = 1 + 0.07 * Math.Sin(Math.PI * sung);
+
+            if (Math.Abs(word.Lift.Y - lift) > 0.01)
+                word.Lift.Y = lift;
+
+            if (Math.Abs(word.Grow.ScaleX - grow) > 0.0005)
+                word.Grow.ScaleX = word.Grow.ScaleY = grow;
+        }
+
+        /// <summary>
+        /// How much of a line is sung at <paramref name="position"/>, in characters, from when each of
+        /// its words is: the word being sung lit across as it goes, the ones before it whole.
+        /// </summary>
+        internal static double WordFill(IReadOnlyList<LyricsService.Word> words, int length, TimeSpan position)
+        {
+            if (position >= words[^1].End)
+                return length;
+
+            double fill = 0;
+
+            foreach (var word in words)
+            {
+                if (position < word.Begin)
+                    break;
+
+                double span = (word.End - word.Begin).TotalSeconds;
+                double part = span <= 0 ? 1 : Math.Clamp((position - word.Begin).TotalSeconds / span, 0, 1);
+                fill = word.Start + part * word.Length;
+            }
+
+            return fill;
+        }
+
+        /// <summary>
+        /// How many of a line's <paramref name="count"/> letters are sung at <paramref name="position"/>,
+        /// with a part-lit one at the edge. Only when each line starts is known, so the line is spread
+        /// evenly over its time, at no slower than a steady singing pace: a line followed by a long gap
+        /// isn't drawn out across it.
+        /// </summary>
+        internal static double SweepFill(TimeSpan start, TimeSpan? next, int count, TimeSpan position)
+        {
+            if (count == 0)
+                return 0;
+
+            double pace = count * 0.085 + 0.25;
+            double span = next is TimeSpan n ? Math.Min(Math.Max((n - start).TotalSeconds - 0.2, 0.3), pace) : pace;
+            double sung = (position - start).TotalSeconds / span;
+
+            // A soft edge of about two letters, so it reads as a sweep and not letters ticking on
+            return Math.Clamp(sung * (count + 2) - 1, 0, count);
         }
 
         static string Format(TimeSpan time) =>
@@ -915,6 +1212,9 @@ namespace Islet
             tintTarget = AlbumPalette.Tone(primary, 0.2, 0.4, 0.75);
             var accent = AlbumPalette.Tone(primary, 0.66, 0.45, 0.95);
             coverGlow.Color = accent;
+
+            // The sung words glow a light tint of the cover's colour
+            glowColor = Lerp(accent, Colors.White, 0.45);
             barBrush.Color = Lerp(accent, Colors.White, 0.45);
 
             if (first)
@@ -950,36 +1250,94 @@ namespace Islet
 
             if (!has)
             {
-                tops = heights = glow = Array.Empty<double>();
+                tops = heights = glow = shaded = Array.Empty<double>();
                 return;
             }
 
             tops = new double[lyrics!.Count];
             heights = new double[lyrics.Count];
             glow = new double[lyrics.Count];
+            shaded = new double[lyrics.Count];
 
             double y = 0;
             double gap = 22 * unit;
 
+            sweep = AppSettings.Current.Performance == PerformanceMode.High;
+            sweptLine = -1;
+            sweeping = false;
+            halos.Clear();
+            haloBrushes = Array.Empty<SolidColorBrush>();
+            letters.Clear();
+
             for (int i = 0; i < lyrics.Count; i++)
             {
+                string text = lyrics[i].Text.Length == 0 ? "♪" : lyrics[i].Text;
                 var block = new TextBlock
                 {
-                    Text = lyrics[i].Text.Length == 0 ? "♪" : lyrics[i].Text,
                     Width = portWidth,
                     TextWrapping = TextWrapping.Wrap,
                     FontSize = Math.Clamp(46 * unit, 26, 64),
                     FontWeight = FontWeights.SemiBold,
                     FontFamily = new FontFamily("Segoe UI Variable Display, Segoe UI"),
-                    Foreground = Brushes.White,
-                    Opacity = 0,
+                    Foreground = new SolidColorBrush(Grey(0.6)),
                     Visibility = Visibility.Hidden,
                     RenderTransformOrigin = new Point(0, 0.5),
-                    RenderTransform = new ScaleTransform(0.88, 0.88),
+                    // Kept at full size: a line drawn as a picture and then shrunk would blur
+                    RenderTransform = new ScaleTransform(1, 1),
 
                     // Each line drawn once and kept as a picture: scrolling, dimming and growing only move it
                     CacheMode = new BitmapCache { RenderAtScale = 1, SnapsToDevicePixels = false }
                 };
+
+                // Each letter with a brush of its own, to light one at a time
+                if (sweep)
+                {
+                    // By what reads as one letter, so an accent or emoji isn't split in two
+                    var each = System.Globalization.StringInfo.GetTextElementEnumerator(text);
+                    var brushes = new List<SolidColorBrush>();
+                    var at = new List<int>();
+                    var pops = new List<Pop>();
+                    TextBlock? word = null;
+
+                    while (each.MoveNext())
+                    {
+                        string letter = each.GetTextElement();
+                        var brush = new SolidColorBrush(Colors.White);
+                        brushes.Add(brush);
+                        at.Add(each.ElementIndex);
+                        var run = new Run(letter) { Foreground = brush };
+
+                        // Spaces between words, where the line wraps; each word a piece of its own that can move
+                        if (string.IsNullOrWhiteSpace(letter))
+                        {
+                            word = null;
+                            block.Inlines.Add(run);
+                            continue;
+                        }
+
+                        if (word == null)
+                        {
+                            var grow = new ScaleTransform();
+                            var lift = new TranslateTransform();
+                            word = new TextBlock
+                            {
+                                RenderTransformOrigin = new Point(0.5, 1),
+                                RenderTransform = new TransformGroup { Children = { grow, lift } }
+                            };
+                            block.Inlines.Add(new InlineUIContainer(word) { BaselineAlignment = BaselineAlignment.Baseline });
+                            pops.Add(new Pop(grow, lift, each.ElementIndex, each.ElementIndex));
+                        }
+
+                        word.Inlines.Add(run);
+                        pops[^1] = pops[^1] with { End = each.ElementIndex + letter.Length };
+                    }
+
+                    letters.Add((brushes.ToArray(), at.ToArray(), pops.ToArray()));
+                }
+                else
+                {
+                    block.Text = text;
+                }
 
                 // In the player, a line takes the song to it
                 if (player != null)
@@ -1001,11 +1359,12 @@ namespace Islet
                 Canvas.SetTop(block, tops[i]);
                 lines.Children.Add(block);
                 blocks.Add(block);
-                glow[i] = 0.16;
+                glow[i] = 0.6;
+                shaded[i] = -1;
             }
 
             // Starts already in place, rather than sliding in from the top
-            scroll = scrollTarget = portHeight * 0.42 - (tops[0] + heights[0] / 2);
+            scroll = scrollTarget = focusY - (tops[0] + heights[0] / 2);
             scrollShift.Y = scroll;
             settled = false;
             Hook();

@@ -2,6 +2,7 @@ using System.Windows;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 
 namespace Islet
 {
@@ -53,6 +54,14 @@ namespace Islet
             ShowYearInMusicWhenDue(now);
             LookUpGenres(now);
             StartScreensaverIfAway();
+        }
+
+        // The cover for the full-screen player: the player's own at full size, as the island's copy is
+        // small and would show blurry that large
+        BitmapSource? ScreensaverArt(TrackInfo shown)
+        {
+            var art = EffectiveArt(shown, trackKey) ?? shown.Artwork;
+            return art != null && ReferenceEquals(art, shown.Artwork) ? media.SharpArtwork(1024) ?? art : art;
         }
 
         // ================= The year in music =================
@@ -297,7 +306,7 @@ namespace Islet
                 screensaver = new AlbumScreensaver(
                     () => track == null || (!player && (privacy.Current.Any || fullscreen.ProcessName != null))
                         ? null
-                        : new NowPlaying(track, EffectiveArt(track, trackKey) ?? track.Artwork, lyrics),
+                        : new NowPlaying(track, ScreensaverArt(track), lyrics),
                     island,
                     byHand ? TimeSpan.FromSeconds(3) : TimeSpan.Zero,
                     player

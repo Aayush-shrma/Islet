@@ -41,7 +41,7 @@ namespace Islet
             AnimatedBars: true, RealAudio: true, Lyrics: LyricsStyle.Line,
             SongPeek: true, SongFlair: false, SpinViews: true, Marquee: true, Glow: true, OpenStagger: false,
             ContinuousFps: 30, AudioIntervalMs: 33, HoverDelayMs: 170, CollapseDelayMs: 220,
-            SpringResponse: 1, TrimMemory: true, GraphicsCard: false,
+            SpringResponse: 1, TrimMemory: true, GraphicsCard: true,
             TimerMotion: true, TimerAlert: GlyphAlertStyle.Fade,
             Summary: "Balanced. Live bars, spinning views, one lyric line and the song-change preview, at 30 frames per second.");
 

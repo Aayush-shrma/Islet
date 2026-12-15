@@ -150,4 +150,70 @@ not a lyric line
         Assert.Null(LyricsService.PickSearchResult(results, "", "Hello", TimeSpan.Zero));
         Assert.NotNull(LyricsService.PickSearchResult(results, "Somebody Else", "Hello", TimeSpan.Zero));
     }
+
+    [Fact]
+    public void A_line_lights_letter_by_letter_over_its_time_but_no_slower_than_singing()
+    {
+        var start = TimeSpan.FromSeconds(10);
+        var next = TimeSpan.FromSeconds(12.2);
+        TimeSpan At(double s) => TimeSpan.FromSeconds(s);
+
+        Assert.Equal(0, AlbumScreensaver.SweepFill(start, next, 20, At(9)));
+        Assert.Equal(0, AlbumScreensaver.SweepFill(start, next, 20, start));
+        Assert.InRange(AlbumScreensaver.SweepFill(start, next, 20, At(11)), 8, 12);
+        Assert.Equal(20, AlbumScreensaver.SweepFill(start, next, 20, At(12)));
+
+        // Before a long instrumental gap: done at a singing pace, not stretched over the gap
+        Assert.Equal(20, AlbumScreensaver.SweepFill(start, At(60), 20, At(12.5)));
+        Assert.Equal(0, AlbumScreensaver.SweepFill(start, next, 0, At(11)));
+    }
+
+    const string WordTimed = "<tt xmlns=\"http://www.w3.org/ns/ttml\" xmlns:ttm=\"http://www.w3.org/ns/ttml#metadata\"><body dur=\"3:36.019\"><div>" +
+        "<p begin=\"11.630\" end=\"13.660\"><span begin=\"11.630\" end=\"11.904\">Can't</span> <span begin=\"11.904\" end=\"12.091\">count</span> " +
+        "<span begin=\"12.091\" end=\"12.500\">to</span><span begin=\"12.500\" end=\"13.660\">gether</span>" +
+        "<span ttm:role=\"x-bg\"><span begin=\"13.0\" end=\"13.5\">(ooh)</span></span></p>" +
+        "<p begin=\"1:20.000\" end=\"1:22.000\">Line only</p></div></body></tt>";
+
+    [Fact]
+    public void Word_timed_lyrics_keep_each_words_place_and_time()
+    {
+        var (lines, length) = LyricsService.ParseTtml(WordTimed);
+
+        Assert.Equal(TimeSpan.FromSeconds(216.019), length);
+        Assert.Equal(3, lines!.Count);
+
+        var first = lines[0];
+        Assert.Equal("Can't count together", first.Text);
+        Assert.Equal(TimeSpan.FromSeconds(11.63), first.Time);
+        Assert.Equal(4, first.Words!.Count);
+        Assert.Equal(new LyricsService.Word(12, 2, TimeSpan.FromSeconds(12.091), TimeSpan.FromSeconds(12.5)), first.Words[2]);
+        Assert.Equal("gether", first.Text.Substring(first.Words[3].Start, first.Words[3].Length));
+
+        // A long quiet between lines gets a "♪" line, and a line timed only as a whole has no words
+        Assert.Equal(("", TimeSpan.FromSeconds(13.66)), (lines[1].Text, lines[1].Time));
+        Assert.Equal(("Line only", TimeSpan.FromSeconds(80)), (lines[2].Text, lines[2].Time));
+        Assert.Null(lines[2].Words);
+    }
+
+    [Fact]
+    public void A_line_moved_later_takes_its_words_with_it()
+    {
+        var line = LyricsService.ParseTtml(WordTimed).Lines![0].Shifted(TimeSpan.FromSeconds(2));
+
+        Assert.Equal(TimeSpan.FromSeconds(13.63), line.Time);
+        Assert.Equal(TimeSpan.FromSeconds(13.63), line.Words![0].Begin);
+    }
+
+    [Fact]
+    public void Words_light_as_they_are_sung()
+    {
+        var line = LyricsService.ParseTtml(WordTimed).Lines![0];
+        double At(double s) => AlbumScreensaver.WordFill(line.Words!, line.Text.Length, TimeSpan.FromSeconds(s));
+
+        Assert.Equal(0, At(11));
+        Assert.Equal(6, At(11.904));
+        Assert.Equal(12, At(12.091));
+        Assert.InRange(At(13.08), 16.9, 17.1);
+        Assert.Equal(line.Text.Length, At(14));
+    }
 }

@@ -53,7 +53,7 @@ namespace Islet
         readonly DispatcherTimer volumeTimer = new() { Interval = TimeSpan.FromMilliseconds(1400) };
         readonly DispatcherTimer peekTimer = new() { Interval = TimeSpan.FromMilliseconds(2600) };
         readonly DispatcherTimer notifyTimer = new() { Interval = TimeSpan.FromMilliseconds(4500) };
-        readonly DispatcherTimer updateTimer = new() { Interval = TimeSpan.FromHours(6) };
+        readonly DispatcherTimer updateTimer = new() { Interval = TimeSpan.FromHours(1) };
 
         // An update found and set to install by itself: waits here for a quiet moment
         readonly DispatcherTimer autoInstallTimer = new() { Interval = TimeSpan.FromMinutes(1) };

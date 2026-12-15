@@ -1,16 +1,31 @@
 using System.Globalization;
 using System.Net.Http;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Xml.Linq;
 
 namespace Islet
 {
     /// <summary>
-    /// Time-synced lyrics from LRCLIB (lrclib.net: free, no API key).
+    /// Time-synced lyrics: from Better Lyrics (api.betterlyrics.org), timed word by word where it has
+    /// the song, and otherwise from LRCLIB (lrclib.net), timed by the line. Both free, no API key.
     /// </summary>
     public static class LyricsService
     {
-        public sealed record Line(TimeSpan Time, string Text);
+        /// <summary>A line, and when each of its words is sung, if that's known.</summary>
+        public sealed record Line(TimeSpan Time, string Text, IReadOnlyList<Word>? Words = null)
+        {
+            /// <summary>The line, and its words, sung <paramref name="by"/> later.</summary>
+            public Line Shifted(TimeSpan by) => this with
+            {
+                Time = Time + by,
+                Words = Words?.Select(w => w with { Begin = w.Begin + by, End = w.End + by }).ToList()
+            };
+        }
+
+        /// <summary>A word (or syllable) of a line: where in its text, and when it's sung.</summary>
+        public sealed record Word(int Start, int Length, TimeSpan Begin, TimeSpan End);
 
         const double MaxLengthGapSeconds = 3;
 
@@ -99,6 +114,10 @@ namespace Islet
 
             if (title.Length == 0)
                 return (null, TimeSpan.Zero);
+
+            // Timed word by word, if Better Lyrics has the song; otherwise LRCLIB's lines
+            if (await BetterLyricsAsync(artist, title, album, duration) is { Lines: not null } timed)
+                return timed;
 
             try
             {
@@ -203,6 +222,117 @@ namespace Islet
                 return null;
 
             return ParseLrc(synced.GetString() ?? "");
+        }
+
+        /// <summary>
+        /// Better Lyrics' copy of the song, or nothing: without a key it only answers for songs it already
+        /// holds, so a miss, a refusal (401, 429) or no answer at all just means LRCLIB is asked instead.
+        /// </summary>
+        static async Task<(IReadOnlyList<Line>? Lines, TimeSpan Length)> BetterLyricsAsync(
+            string artist, string title, string album, TimeSpan duration)
+        {
+            try
+            {
+                string url = "https://api.betterlyrics.org/getLyrics" +
+                    "?s=" + Uri.EscapeDataString(title) +
+                    "&a=" + Uri.EscapeDataString(artist) +
+                    "&al=" + Uri.EscapeDataString(album) +
+                    "&d=" + (int)Math.Round(duration.TotalSeconds);
+
+                using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                using var response = await http.GetAsync(url, wait.Token);
+
+                if (!response.IsSuccessStatusCode)
+                    return (null, TimeSpan.Zero);
+
+                using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(wait.Token));
+                var root = doc.RootElement;
+
+                // A weak match is likely another song
+                if (root.TryGetProperty("score", out var score) && score.ValueKind == JsonValueKind.Number && score.GetDouble() < 0.6)
+                    return (null, TimeSpan.Zero);
+
+                if (!root.TryGetProperty("ttml", out var ttml) || ttml.ValueKind != JsonValueKind.String)
+                    return (null, TimeSpan.Zero);
+
+                var (lines, length) = ParseTtml(ttml.GetString()!);
+                return (lines, length > TimeSpan.Zero ? length : duration);
+            }
+            catch (Exception ex)
+            {
+                Log.Info($"Better Lyrics had no answer for {artist} - {title}: {ex.Message}");
+                return (null, TimeSpan.Zero);
+            }
+        }
+
+        static readonly XNamespace Tt = "http://www.w3.org/ns/ttml";
+        static readonly XNamespace Ttm = "http://www.w3.org/ns/ttml#metadata";
+
+        // A silence this long between lines gets a "♪" line, as LRCLIB's lyrics have
+        static readonly TimeSpan BreakAfter = TimeSpan.FromSeconds(4);
+
+        /// <summary>
+        /// Parses Apple-style TTML: a &lt;p&gt; per line, and in word-timed lyrics a &lt;span&gt; per
+        /// word or syllable, the spaces between them in the text in between. Background vocals are left out.
+        /// </summary>
+        internal static (IReadOnlyList<Line>? Lines, TimeSpan Length) ParseTtml(string ttml)
+        {
+            var doc = XDocument.Parse(ttml, LoadOptions.PreserveWhitespace);
+            var lines = new List<Line>();
+            TimeSpan? lastEnd = null;
+
+            foreach (var p in doc.Descendants(Tt + "p"))
+            {
+                if (ClockTime(p.Attribute("begin")?.Value) is not TimeSpan begin)
+                    continue;
+
+                if (lastEnd is TimeSpan quiet && begin - quiet >= BreakAfter)
+                    lines.Add(new Line(quiet, ""));
+
+                var text = new StringBuilder();
+                var words = new List<Word>();
+
+                foreach (var node in p.Nodes())
+                {
+                    if (node is XText part)
+                        text.Append(part.Value);
+                    else if (node is XElement span && span.Attribute(Ttm + "role") == null)
+                    {
+                        string word = span.Value;
+
+                        if (ClockTime(span.Attribute("begin")?.Value) is TimeSpan from && ClockTime(span.Attribute("end")?.Value) is TimeSpan to)
+                            words.Add(new Word(text.Length, word.Length, from, to));
+
+                        text.Append(word);
+                    }
+                }
+
+                lines.Add(new Line(begin, text.ToString().TrimEnd(), words.Count > 0 ? words : null));
+                lastEnd = ClockTime(p.Attribute("end")?.Value);
+            }
+
+            var length = ClockTime(doc.Descendants(Tt + "body").FirstOrDefault()?.Attribute("dur")?.Value) ?? TimeSpan.Zero;
+            lines.Sort((a, b) => a.Time.CompareTo(b.Time));
+            return (lines.Count > 0 ? lines : null, length);
+        }
+
+        // "11.630", "3:29.868", "1:02:03.5"
+        static TimeSpan? ClockTime(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                return null;
+
+            double seconds = 0;
+
+            foreach (var part in value.Split(':'))
+            {
+                if (!double.TryParse(part, NumberStyles.Float, CultureInfo.InvariantCulture, out double n))
+                    return null;
+
+                seconds = seconds * 60 + n;
+            }
+
+            return TimeSpan.FromSeconds(seconds);
         }
 
         /// <summary>Parses "[mm:ss.xx] text" lines, sorted by time.</summary>

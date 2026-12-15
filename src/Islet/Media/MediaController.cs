@@ -665,7 +665,32 @@ namespace Islet
         const int MaxArtSize = 192;
 
         /// <summary>Decodes on any thread; large art is shrunk so drawing it stays cheap.</summary>
-        internal static BitmapSource? DecodeImage(byte[] bytes)
+        /// <summary>
+        /// The player's own artwork for the song playing, at up to <paramref name="size"/> pixels rather
+        /// than the island's small copy: for the full-screen player, where the small one shows blurry.
+        /// </summary>
+        public BitmapSource? SharpArtwork(int size)
+        {
+            var bytes = artworkBytes;
+
+            if (bytes == null)
+                return null;
+
+            if (!ReferenceEquals(bytes, sharpFrom) || sharpSize != size)
+            {
+                sharpFrom = bytes;
+                sharpSize = size;
+                sharp = DecodeImage(bytes, size);
+            }
+
+            return sharp;
+        }
+
+        byte[]? sharpFrom;
+        int sharpSize;
+        BitmapSource? sharp;
+
+        internal static BitmapSource? DecodeImage(byte[] bytes, int maxSize = MaxArtSize)
         {
             try
             {
@@ -681,8 +706,8 @@ namespace Islet
                 bitmap.CacheOption = BitmapCacheOption.OnLoad;
                 bitmap.StreamSource = memory;
 
-                if (sourceWidth > MaxArtSize)
-                    bitmap.DecodePixelWidth = MaxArtSize;
+                if (sourceWidth > maxSize)
+                    bitmap.DecodePixelWidth = maxSize;
 
                 bitmap.EndInit();
                 bitmap.Freeze();

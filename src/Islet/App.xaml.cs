@@ -27,7 +27,7 @@ public partial class App : Application
             return;
         }
 
-            // Only High needs the graphics card, and drawing without it saves about 60 MB
+            // Low draws without the graphics card, which saves about 60 MB; the others need it to move smoothly
             if (!PerformanceProfile.For(AppSettings.Current.Performance).GraphicsCard)
                 System.Windows.Media.RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
 

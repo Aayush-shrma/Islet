@@ -655,7 +655,7 @@ namespace Islet
             if (island.AvailableUpdate == null)
                 _ = ShowInstalledNotesAsync();
 
-            SwitchRow(updates, "Check for updates automatically", "At launch and every 6 hours.",
+            SwitchRow(updates, "Check for updates automatically", "At launch and every hour.",
                 Settings.AutoUpdate, v => { Settings.AutoUpdate = v; Settings.Save(); });
             SwitchRow(updates, "Install updates automatically",
                 "When an update is found, Islet waits until you're not using it, installs it and restarts in a few seconds. " +

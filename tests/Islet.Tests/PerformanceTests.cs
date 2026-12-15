@@ -47,7 +47,7 @@ public class PerformanceTests
         var high = PerformanceProfile.For(PerformanceMode.High);
 
         Assert.False(low.GraphicsCard);
-        Assert.False(medium.GraphicsCard);
+        Assert.True(medium.GraphicsCard);
         Assert.True(high.GraphicsCard);
         Assert.True(low.TrimMemory);
         Assert.True(medium.TrimMemory);

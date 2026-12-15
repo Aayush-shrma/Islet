@@ -60,7 +60,7 @@ namespace Islet
                 var intro = info.Duration - length;
 
                 if (lines != null && info.VideoClip && length > TimeSpan.Zero && intro > TimeSpan.FromSeconds(0.5))
-                    lines = lines.Select(l => l with { Time = l.Time + intro }).ToList();
+                    lines = lines.Select(l => l.Shifted(intro)).ToList();
 
                 result = lines;
             }
@@ -107,7 +107,7 @@ namespace Islet
 
             lyrics = lines == null || nudge == 0
                 ? lines
-                : lines.Select(l => l with { Time = l.Time + TimeSpan.FromSeconds(nudge) }).ToList();
+                : lines.Select(l => l.Shifted(TimeSpan.FromSeconds(nudge))).ToList();
         }
 
         /// <summary>Moves this song's lyrics later (positive) or earlier, half a second at a time, remembered.</summary>
