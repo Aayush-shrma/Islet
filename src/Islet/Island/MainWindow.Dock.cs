@@ -1151,11 +1151,25 @@ namespace Islet
                     DropIsland();
             };
 
-            // Its spot is a share of the screen's width, so it stays put across resolutions
+            // Its spot is a share of the screen's width, so it stays put across resolutions. Looked at
+            // once the change has settled: a game starting changes the resolution, and the island
+            // moving about meanwhile can get in its way. With the game in front, it waits till it's gone
+            var displaySettled = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.5) };
+            displaySettled.Tick += (s, e) =>
+            {
+                displaySettled.Stop();
+                backdrop?.FitScreen();
+
+                if (IslandHiddenForApp())
+                    dockAfterApp = true;
+                else
+                    ApplyDock(snap: true);
+            };
+
             EventHandler displayChanged = (s, e) => Dispatcher.BeginInvoke(() =>
             {
-                backdrop?.FitScreen();
-                ApplyDock(snap: true);
+                displaySettled.Stop();
+                displaySettled.Start();
             });
             SystemEvents.DisplaySettingsChanged += displayChanged;
 
@@ -1165,6 +1179,9 @@ namespace Islet
                 backdrop?.Close();
             };
         }
+
+        // The screen changed while a game had it: the island is put right once the game is gone
+        bool dockAfterApp;
 
         /// <summary>The island's left edge: centred on x, but pushed in from the screen's sides.</summary>
         internal static double IslandLeftFor(double x, double islandWidth, double screenWidth) =>

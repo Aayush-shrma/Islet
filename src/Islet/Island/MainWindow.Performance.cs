@@ -24,6 +24,13 @@ namespace Islet
             var profile = Profile;
 
             RenderOptions.ProcessRenderMode = profile.GraphicsCard ? RenderMode.Default : RenderMode.SoftwareOnly;
+
+            // Low has no full-screen player or screensaver; one open when it's chosen closes
+            bool low = Settings.Performance == PerformanceMode.Low;
+            FullScreenButton.Visibility = low ? Visibility.Collapsed : Visibility.Visible;
+
+            if (low)
+                screensaver?.Dismiss();
             hoverTimer.Interval = TimeSpan.FromMilliseconds(profile.HoverDelayMs);
             collapseTimer.Interval = TimeSpan.FromMilliseconds(profile.CollapseDelayMs);
             visualizer.MinInterval = TimeSpan.FromMilliseconds(profile.AudioIntervalMs);

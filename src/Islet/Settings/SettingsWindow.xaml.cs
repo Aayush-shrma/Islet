@@ -239,9 +239,14 @@ namespace Islet
                 "When several are playing, the island stays on the one it's showing; when that pauses, it switches to whichever is still playing.",
                 Settings.SourceOtherApps, v => { Settings.SourceOtherApps = v; Settings.Save(); });
 
+            // Low has no lyrics, full-screen player or screensaver, so no settings for them
+            bool low = Settings.Performance == PerformanceMode.Low;
             var playing = Group("While it plays");
-            SwitchRow(playing, "Synced lyrics", "The current line appears under the song when you open the island. Lyrics by LRCLIB.",
-                Settings.ShowLyrics, v => { Settings.ShowLyrics = v; Settings.Save(); });
+
+            if (!low)
+                SwitchRow(playing, "Synced lyrics", "The current line appears under the song when you open the island. Lyrics by Better Lyrics and LRCLIB.",
+                    Settings.ShowLyrics, v => { Settings.ShowLyrics = v; Settings.Save(); });
+
             SwitchRow(playing, "Real-time audio visualizer",
                 "The bars follow the actual bass, mids and treble coming out of your speakers. Turn off for a lighter animated pattern.",
                 Settings.RealAudioVisualizer, v => { Settings.RealAudioVisualizer = v; Settings.Save(); });
@@ -255,20 +260,24 @@ namespace Islet
                 (int)Settings.ScrollTarget,
                 i => { Settings.ScrollTarget = (ScrollTarget)i; Settings.Save(); });
 
-            var away = Group("While you're away");
             int[] screensaverMinutes = { 2, 5, 10 };
-            SwitchRow(away, "Screensaver",
-                "When you're away while music plays, the cover and the song's lyrics fill the screen. Not during calls, videos or games. Any key or mouse movement brings you back.",
-                Settings.ScreensaverEnabled, v => { Settings.ScreensaverEnabled = v; Settings.Save(); });
-            ChoiceRow(away, "Starts after", null,
-                new[] { "2 min", "5 min", "10 min" },
-                Math.Max(0, Array.IndexOf(screensaverMinutes, Settings.ScreensaverMinutes)),
-                i => { Settings.ScreensaverMinutes = screensaverMinutes[i]; Settings.Save(); });
+
+            if (!low)
+            {
+                var away = Group("While you're away");
+                SwitchRow(away, "Screensaver",
+                    "When you're away while music plays, the cover and the song's lyrics fill the screen. Not during calls, videos or games. Any key or mouse movement brings you back.",
+                    Settings.ScreensaverEnabled, v => { Settings.ScreensaverEnabled = v; Settings.Save(); });
+                ChoiceRow(away, "Starts after", null,
+                    new[] { "2 min", "5 min", "10 min" },
+                    Math.Max(0, Array.IndexOf(screensaverMinutes, Settings.ScreensaverMinutes)),
+                    i => { Settings.ScreensaverMinutes = screensaverMinutes[i]; Settings.Save(); });
+            }
 
             // Everything that asks Deezer or iTunes, together: the main switch, then each use of it
             var online = Group("Looked up online");
             SwitchRow(online, "Look things up online",
-                "Only song, artist and album names are sent, to Deezer and Apple's iTunes. Off, none of the things below leave this PC. Lyrics (LRCLIB) and weather have their own switches.",
+                "Only song, artist and album names are sent, to Deezer and Apple's iTunes. Off, none of the things below leave this PC. Lyrics (Better Lyrics and LRCLIB) and weather have their own switches.",
                 Settings.LookUpOnline, v => { Settings.LookUpOnline = v; Settings.Save(); });
             SwitchRow(online, "Music videos as songs",
                 "Official music videos, lyric videos and audio uploads on YouTube show as the song, with its album cover, and count in your listening stats. Other videos stay off.",

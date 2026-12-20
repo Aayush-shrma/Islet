@@ -542,6 +542,13 @@ namespace Islet
                   (Settings.ShouldHideFor(fullscreen.ProcessName) ? ", hiding the island" : ", island stays"));
 
             SyncHiddenForApp();
+
+            // A resolution change made while a game had the screen is caught up with once it's gone
+            if (dockAfterApp && !IslandHiddenForApp())
+            {
+                dockAfterApp = false;
+                ApplyDock(snap: true);
+            }
         }
 
         // ================= State → shape =================
@@ -581,6 +588,15 @@ namespace Islet
             bool hiddenForApp = IslandHiddenForApp();
             volumeKeys.Active = Settings.ShowSystemStatus && Settings.ReplaceVolumePopup && !hiddenForApp;
             SyncVisualizer(next);
+
+            // Back once the game has gone or there's something to show over it (a timer going off),
+            // without taking focus from what's in front
+            if ((next != Surface.Hidden || !IslandHiddenForApp()) && Visibility != Visibility.Visible)
+            {
+                ShowActivated = false;
+                Visibility = Visibility.Visible;
+                KeepOnTop();
+            }
 
             if (next == surface)
                 return;
@@ -848,7 +864,18 @@ namespace Islet
             });
 
             if (surface == Surface.Hidden && islandOpacity.Value < 0.02)
+            {
                 IslandContainer.IsHitTestVisible = false;
+
+                // Faded out for a game or film: the window itself goes too. Left on top of the game, even
+                // invisible, it can stop the game taking over the screen or changing its resolution
+                // (seen with Rocket League on a laptop with Intel and Nvidia graphics)
+                if (IslandHiddenForApp() && Visibility == Visibility.Visible)
+                {
+                    ShowActivated = false;
+                    Visibility = Visibility.Hidden;
+                }
+            }
 
             PlacePrivacy();
             PlaceQuietDot();

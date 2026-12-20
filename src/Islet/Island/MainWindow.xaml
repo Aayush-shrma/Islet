@@ -1650,7 +1650,8 @@
                             </StackPanel>
 
                             <!-- The song full screen, with its controls -->
-                            <Button Grid.Column="2"
+                            <Button x:Name="FullScreenButton"
+                                    Grid.Column="2"
                                     Content="&#xE740;"
                                     Click="FullScreen_Click"
                                     Style="{StaticResource IconButton}"

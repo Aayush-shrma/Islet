@@ -281,7 +281,8 @@ namespace Islet
         /// <summary>Starts the screensaver, whether or not you've been away; or, as the player, the song full screen.</summary>
         void ShowScreensaver(bool byHand = false, bool player = false)
         {
-            if (screensaver != null || track == null)
+            // Low keeps to the island itself: no full-screen player or screensaver
+            if (screensaver != null || track == null || Settings.Performance == PerformanceMode.Low)
                 return;
 
             // Opened from the card: the card closes behind it

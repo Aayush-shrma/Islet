@@ -19,6 +19,9 @@ namespace Islet
             foreach (var item in musicItems)
                 item.Visibility = hasTrack ? Visibility.Visible : Visibility.Collapsed;
 
+            if (Settings.Performance == PerformanceMode.Low)
+                MenuScreensaver.Visibility = Visibility.Collapsed;
+
             if (track != null)
             {
                 MenuSongTitle.Text = track.Title;

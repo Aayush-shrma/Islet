@@ -35,7 +35,7 @@ namespace Islet
             ContinuousFps: 30, AudioIntervalMs: 0, HoverDelayMs: 170, CollapseDelayMs: 220,
             SpringResponse: 0.85, TrimMemory: true, GraphicsCard: false,
             TimerMotion: false, TimerAlert: GlyphAlertStyle.Flash,
-            Summary: "Lightest. Just the island and its controls, with no lyrics, moving bars, spinning views, scrolling titles, glow or song-change preview.");
+            Summary: "Lightest. Just the island and its controls, with no lyrics, full-screen player, screensaver, moving bars, spinning views, scrolling titles, glow or song-change preview.");
 
         static readonly PerformanceProfile MediumProfile = new(
             AnimatedBars: true, RealAudio: true, Lyrics: LyricsStyle.Line,
