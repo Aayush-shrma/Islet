@@ -1096,6 +1096,7 @@ namespace Islet
         void Island_MouseEnter(object sender, MouseEventArgs e)
         {
             collapseTimer.Stop();
+            WakeShelfPill();
 
             // In the taskbar it opens by a click, like the taskbar's own buttons; hovering lights it
             // up and shows the controls
@@ -1114,6 +1115,7 @@ namespace Islet
             hoverTimer.Stop();
             collapseTimer.Stop();
             ShowDockedHover(false);
+            WakeShelfPill();
 
             // Opened from the taskbar, it's closed by its own watch: a click elsewhere, or the pointer away a while
             if (openedFromTaskbar)

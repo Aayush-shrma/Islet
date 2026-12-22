@@ -93,12 +93,13 @@ namespace Islet
                 if (!Settings.CatchScreenshots || !Settings.ShelfEnabled)
                     return;
 
-                justAdded = shelf.Add(new[] { path });
+                justAdded = shelf.Add(new[] { path }, screenshot: true);
+                bool onShelf = shelf.Items.Contains(path, StringComparer.OrdinalIgnoreCase);
 
                 Enqueue(new NotifyItem(
                     "Screenshot",
-                    "On the shelf",
-                    "Drag it into a chat, or click to see the shelf",
+                    onShelf ? "On the shelf" : "The shelf is full",
+                    onShelf ? "Drag it into a chat, or click to see the shelf" : "Drag it from here, or click to make room",
                     thumbnail,
                     ScreenshotBadge,
                     0xE722,

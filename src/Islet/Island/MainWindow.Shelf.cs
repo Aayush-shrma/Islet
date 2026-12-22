@@ -13,7 +13,7 @@ namespace Islet
 {
     public partial class MainWindow
     {
-        readonly FileShelf shelf = new(AppSettings.Folder);
+        readonly FileShelf shelf = new(AppSettings.Folder, ScreenshotsFolder());
         readonly Panel shelfPanel;
 
         // A drag that brushes the island's edge while it changes shape sends a leave and
@@ -25,6 +25,13 @@ namespace Islet
         // where the pointer really is, since mouse enter and leave don't fire during a drag.
         readonly DispatcherTimer shelfWatch = new() { Interval = TimeSpan.FromMilliseconds(150) };
         int shelfAwayTicks;
+
+        // Screenshots leave the shelf on their own, even while nothing new lands on it
+        readonly DispatcherTimer shelfPruneTimer = new() { Interval = TimeSpan.FromMinutes(5) };
+
+        // The badge rests once nothing has landed and the pointer has been away this long
+        readonly DispatcherTimer shelfPillTimer = new() { Interval = TimeSpan.FromSeconds(10) };
+        bool shelfPillAwake;
 
         // Smooth sideways scrolling through the files
         readonly Spring shelfScroll = new(0, 0.28, 1);
@@ -83,6 +90,11 @@ namespace Islet
                     CloseShelf();
             };
 
+            shelfPruneTimer.Tick += (s, e) => shelf.PruneScreenshots();
+            shelfPillTimer.Tick += (s, e) => RestShelfPill();
+            ShelfPill.MouseEnter += (s, e) => WakeShelfPill();
+            ShelfPill.MouseLeave += (s, e) => WakeShelfPill();
+
             shelf.Changed += () => Dispatcher.BeginInvoke(ShelfChanged);
 
             // The scroll boxes would take the wheel for themselves (and do nothing with it, since
@@ -97,6 +109,8 @@ namespace Islet
             {
                 shelfWatch.Stop();
                 dragLeaveTimer.Stop();
+                shelfPruneTimer.Stop();
+                shelfPillTimer.Stop();
             };
 
             BuildShelfItems();
@@ -130,6 +144,7 @@ namespace Islet
         void SyncShelf()
         {
             IslandContainer.AllowDrop = ShelfOn || LocksOn;
+            shelfPruneTimer.IsEnabled = ShelfOn;
 
             if (!ShelfOn)
             {
@@ -146,8 +161,13 @@ namespace Islet
 
         void ShelfChanged()
         {
+            bool landed = justAdded.Count > 0;
             BuildShelfItems();
-            ShowShelfPill();
+
+            if (landed)
+                WakeShelfPill();
+            else
+                ShowShelfPill();
 
             // The last file gone: over to the clipboard if there's that, else closed
             if (shelf.Items.Count == 0 && shelfOpen)
@@ -199,7 +219,7 @@ namespace Islet
             hovering = false;
             shelfWatch.Stop();
             UpdateSurface();
-            ShowShelfPill();
+            WakeShelfPill();
         }
 
         // ================= Dragging files in =================
@@ -335,7 +355,7 @@ namespace Islet
             shelfDragOver = over;
             ShowDropHint(over);
             UpdateSurface();
-            ShowShelfPill();
+            WakeShelfPill();
         }
 
         void ShowDropHint(bool show)
@@ -702,11 +722,47 @@ namespace Islet
             ShelfScrollRight.Visibility = any && scroller.HorizontalOffset < scroller.ScrollableWidth - 1 ? Visibility.Visible : Visibility.Collapsed;
         }
 
+        // Something landed, or the pointer came near: shown, and the wait starts again
+        void WakeShelfPill()
+        {
+            shelfPillAwake = true;
+            shelfPillTimer.Stop();
+            shelfPillTimer.Start();
+            ShelfPill.BeginAnimation(OpacityProperty, null);
+            ShowShelfPill();
+        }
+
+        void RestShelfPill()
+        {
+            if (IslandContainer.IsMouseOver || ShelfPill.IsMouseOver)
+                return;
+
+            shelfPillTimer.Stop();
+            shelfPillAwake = false;
+
+            if (surface == Surface.Hidden)
+                return;
+
+            var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(300));
+            fade.Completed += (s, e) =>
+            {
+                if (shelfPillAwake)
+                    return;
+
+                ShelfPill.BeginAnimation(OpacityProperty, null);
+                ShowShelfPill();
+            };
+            ShelfPill.BeginAnimation(OpacityProperty, fade);
+        }
+
         void ShowShelfPill()
         {
             bool hiddenForApp = IslandHiddenForApp();
             bool files = shelf.Items.Count > 0;
-            bool show = ShelfOn && (files || ClipTabUseful) && surface != Surface.Shelf && !hiddenForApp;
+
+            // A hidden island can't be hovered, so there the badge stays: it's the only way in
+            bool awake = shelfPillAwake || surface == Surface.Hidden;
+            bool show = ShelfOn && (files || ClipTabUseful) && awake && surface != Surface.Shelf && !hiddenForApp;
 
             // With no files, the badge leads to the clipboard instead
             ShelfPillGlyph.Text = files ? "" : "";
@@ -715,6 +771,7 @@ namespace Islet
 
             ShelfPill.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
             PlaceShelfPill();
+            PlaceColorPill();
         }
 
         // Beside the island, on the side the privacy dot isn't on (or past it, if there's

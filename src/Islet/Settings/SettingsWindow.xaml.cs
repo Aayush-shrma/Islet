@@ -429,7 +429,7 @@ namespace Islet
                 "Drag files onto the island to park them, then drag them out into any app or folder. The shelf remembers where your files are rather than copying them.",
                 Settings.ShelfEnabled, v => { Settings.ShelfEnabled = v; Settings.Save(); });
             SwitchRow(shelf, "Put new screenshots on the shelf",
-                "Screenshots from Win+Shift+S drop out of the island; drag one straight into a chat.",
+                "Screenshots from Win+Shift+S drop out of the island; drag one straight into a chat. They leave the shelf after 24 hours; the files stay in your Screenshots folder.",
                 Settings.CatchScreenshots, v => { Settings.CatchScreenshots = v; Settings.Save(); });
             Row(shelf, "Shelf folder", "Images and links dropped from a web page are saved here.",
                 PillButton("Open", () =>

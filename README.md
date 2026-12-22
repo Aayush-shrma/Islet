@@ -48,7 +48,7 @@ irm https://raw.githubusercontent.com/Prathambist/Islet/main/uninstall.ps1 | iex
 - **Volume and brightness:** shown on the island; scroll over it to change the volume.
 - **Mic and camera dots:** like iPhone's.
 - **Timer and focus sessions:** 25 minutes in which messages wait, then arrive together.
-- **File shelf:** drop files on the island and drag them out later. New screenshots land there too.
+- **File shelf:** drop files on the island and drag them out later. New screenshots land there too, and leave after a day.
 - **Colour picker:** pick any colour on screen; its hex code is copied.
 - **Clipboard history:** text you copy, searchable and a click away from being copied again, from the tray icon. Pin what you want to keep; the rest goes after a week (or however long you choose). Stored encrypted for your Windows account only.
 - **Files in use:** drag a file Windows won't delete onto the island to see which app has it open.

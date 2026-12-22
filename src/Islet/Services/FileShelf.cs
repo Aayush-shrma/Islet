@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace Islet
 {
@@ -10,17 +11,33 @@ namespace Islet
     /// moved or deleted elsewhere simply drops off. Only things that weren't files to
     /// begin with (an image or a link dragged from a web page) are saved, into the
     /// shelf's own folder, and those copies are deleted again when they leave the shelf.
+    ///
+    /// Screenshots put themselves here, so they also leave by themselves: after a day, or
+    /// sooner to make room. What you dropped stays until you remove it.
     /// </summary>
     public sealed class FileShelf
     {
         public const int MaxItems = 20;
 
+        /// <summary>How long a caught screenshot stays.</summary>
+        public static readonly TimeSpan ScreenshotsKept = TimeSpan.FromHours(24);
+
+        sealed record SavedItem(string Path, DateTime? CaughtAt);
+
         readonly string folder;
+        readonly string? screenshotsFolder;
+        readonly Func<DateTime> now;
         readonly List<string> items = new();
 
-        public FileShelf(string folder)
+        // When each caught screenshot landed, in UTC; anything not in here was dropped by hand
+        readonly Dictionary<string, DateTime> caught = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <param name="screenshotsFolder">Tells screenshots apart in lists saved before they were marked.</param>
+        public FileShelf(string folder, string? screenshotsFolder = null, Func<DateTime>? utcNow = null)
         {
             this.folder = folder;
+            this.screenshotsFolder = screenshotsFolder;
+            now = utcNow ?? (() => DateTime.UtcNow);
             Load();
         }
 
@@ -34,11 +51,13 @@ namespace Islet
 
         public event Action? Changed;
 
-        /// <summary>Adds what exists and isn't already there; the oldest go once it's full.</summary>
+        /// <summary>Adds what exists and isn't already there; once it's full the oldest screenshots go, then the oldest files.</summary>
+        /// <param name="screenshot">Caught rather than dropped by hand: it never pushes out a dropped file.</param>
         /// <returns>The paths that were added.</returns>
-        public IReadOnlyList<string> Add(IEnumerable<string> paths)
+        public IReadOnlyList<string> Add(IEnumerable<string> paths, bool screenshot = false)
         {
             var added = new List<string>();
+            bool kept = false;
 
             foreach (var path in paths)
             {
@@ -48,7 +67,18 @@ namespace Islet
                 string full = Path.GetFullPath(path);
 
                 if (items.Any(p => SamePath(p, full)))
+                {
+                    // A caught screenshot dropped here by hand is one to keep
+                    if (!screenshot)
+                        kept |= caught.Remove(full);
+
                     continue;
+                }
+
+                if (screenshot)
+                    caught[full] = now();
+                else
+                    caught.Remove(full);
 
                 items.Add(full);
                 added.Add(full);
@@ -56,11 +86,14 @@ namespace Islet
 
             while (items.Count > MaxItems)
             {
-                Forget(items[0]);
-                items.RemoveAt(0);
+                // With only dropped files there, a new screenshot is the one that goes
+                int oldest = Math.Max(0, items.FindIndex(caught.ContainsKey));
+                added.Remove(items[oldest]);
+                Forget(items[oldest]);
+                items.RemoveAt(oldest);
             }
 
-            if (added.Count > 0)
+            if (added.Count > 0 || kept)
                 SaveAndNotify();
 
             return added;
@@ -90,10 +123,17 @@ namespace Islet
             SaveAndNotify();
         }
 
-        /// <summary>Drops files that were moved or deleted since they were parked.</summary>
-        public bool Prune()
+        /// <summary>Drops old screenshots, and files that were moved or deleted since they were parked.</summary>
+        public bool Prune() => Drop(p => Expired(p) || !File.Exists(p) && !Directory.Exists(p));
+
+        /// <summary>Drops only old screenshots, without touching the disk to look for the files.</summary>
+        public bool PruneScreenshots() => Drop(Expired);
+
+        bool Expired(string path) => caught.TryGetValue(path, out var at) && now() - at >= ScreenshotsKept;
+
+        bool Drop(Predicate<string> gone)
         {
-            int removed = items.RemoveAll(p => !File.Exists(p) && !Directory.Exists(p));
+            int removed = items.RemoveAll(gone);
 
             if (removed > 0)
                 SaveAndNotify();
@@ -154,8 +194,9 @@ namespace Islet
         {
             try
             {
-                if (File.Exists(ListPath))
-                    items.AddRange(JsonSerializer.Deserialize<List<string>>(File.ReadAllText(ListPath)) ?? new());
+                if (File.Exists(ListPath) && JsonNode.Parse(File.ReadAllText(ListPath)) is JsonArray saved)
+                    foreach (var node in saved)
+                        LoadItem(node);
             }
             catch
             {
@@ -164,12 +205,32 @@ namespace Islet
             items.RemoveAll(p => !File.Exists(p) && !Directory.Exists(p));
         }
 
+        void LoadItem(JsonNode? node)
+        {
+            // Older lists are plain paths
+            if (node is JsonValue value)
+            {
+                string path = value.GetValue<string>();
+                items.Add(path);
+
+                if (screenshotsFolder != null && string.Equals(Path.GetDirectoryName(path), screenshotsFolder, StringComparison.OrdinalIgnoreCase))
+                    caught[path] = File.GetCreationTimeUtc(path);
+            }
+            else if (node.Deserialize<SavedItem>() is { Path: not null } item)
+            {
+                items.Add(item.Path);
+
+                if (item.CaughtAt is DateTime at)
+                    caught[item.Path] = at;
+            }
+        }
+
         void SaveAndNotify()
         {
             try
             {
                 Directory.CreateDirectory(folder);
-                File.WriteAllText(ListPath, JsonSerializer.Serialize(items));
+                File.WriteAllText(ListPath, JsonSerializer.Serialize(items.Select(p => new SavedItem(p, caught.TryGetValue(p, out var at) ? at : null))));
             }
             catch
             {
